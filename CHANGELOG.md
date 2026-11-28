@@ -13,6 +13,8 @@ zzzzzzz Add Windows ARM64 Platform
 - Added the `software-gl` define, which falls back to OpenGL drawn in software, before Cairo, on Windows, macOS and Linux. Set `LIME_SOFTWARE_GL=1` to test it. OpenGL contexts drawn in software report `attributes.hardware` as `false`.
 - Added `<config:android vulkan-required="false" />` to let Vulkan applications install on devices without Vulkan, and `<config:android vulkan-version="..." />`.
 - Added configurable application frame timing with `FrameProfile`, `FrameOptions`, `VSyncMode`, busy-wait, time precision, and uncap controls.
+- Added `Application.requestFrame()` and `FrameOptions.idleFrameRate`, for applications that draw only when something changes. With an idle frame rate, frames come that seldom until one is asked for, from any thread, and a frame that is asked for comes as soon as the frame rate allows. Timers still fire on time, and loads, thread pools, WebSockets and web views still deliver when they have something, without bringing a frame: a listener that changes what is drawn asks for one.
+- Added `Application.frameDeltaTime`, the time between updates in milliseconds with its fractions, where `onUpdate` gives whole milliseconds.
 - Added `AudioInput` and audio input device APIs with native OpenAL, HTML5, and Flash backends.
 - Added `<config:ios microphone-usage-description="..." />` and `<config:mac microphone-usage-description="..." />` for applications that use the microphone.
 - Added `AudioInput.permissionStatus`, `AudioInput.requestPermission()` and `AudioInput.onPermission`, with the `PermissionStatus` type, on HTML5, Android, iOS, macOS and Flash. HTML5 now reports a refused microphone instead of leaving `running` false.
@@ -20,6 +22,7 @@ zzzzzzz Add Windows ARM64 Platform
 - Added `AudioInput.echoCancellation`, `noiseSuppression` and `autoGain`, through the platform's voice processing on HTML5, Windows, macOS, iOS, Android and Flash, each reading whether it was applied once the input is running.
 - Added `CADisableMinimumFrameDurationOnPhone` to the iOS Info.plist when a window asks for more than 60 frames a second, so ProMotion iPhones reach it, and `<config:ios high-frame-rate="true|false" />` to decide.
 - Added a privacy manifest to iOS applications, which App Store Connect requires, declaring the required reason APIs Lime uses, and `<config:ios privacy-accessed-api="TYPE REASON..." />` for an application's own.
+- Added the UIScene life cycle on iOS 13 and later, which apps built with iOS 27's SDK need to launch, by porting SDL 3.4's scene support to Lime's copy of SDL 2. iOS applications get Activate and Deactivate events again after they leave the foreground, and keep their landscape layout when they return from the background.
 - Added SDL_sound decoding and streaming, including inline stream playback, streams with unknown length, and loop counts.
 - Added `AudioBuffer.fromFileStream()`, `AudioBuffer.fromFilesStream()`, `AudioBuffer.fromBytesStream()`, `AudioBuffer.loadFromFileStream()`, and `AudioBuffer.loadFromFilesStream()`, which stream through SDL_sound, or Ogg Vorbis without it.
 - Added `Assets.getAudioBufferStream()` and `Assets.loadAudioBufferStream()` for streamed sound assets.
@@ -145,6 +148,7 @@ zzzzzzz Add Windows ARM64 Platform
 - Changed the HTML5, Flash and WebAssembly test server to CrossByte's `HTTPServer`, run by the command-line tools, rather than http-server on a bundled Node.js, which made the haxelib too large to publish. CrossByte was chosen over snake-server because it answers range requests, which audio and video need to seek. The server listens on `127.0.0.1` unless `--host=0.0.0.0` lets other devices reach it. Building the tools now needs Haxe 4.3 or later, as does serving with `-eval`.
 - Changed desktop applications to take a quit request, such as Ctrl+C, SIGTERM or Cmd+Q, as a close request on every window, so `Window.onClose` runs and can cancel it, and `Application.onExit` follows.
 - Changed `-terser` to run terser through the system's `npx`, as `-npx` did, since Lime no longer bundles Node.js. It needs Node.js installed, and says so when it is not.
+- Changed `-watch` to watch the project's Haxe source from the command-line tools, rather than through a script on the bundled Node.js, which Lime no longer has. A change to a `.hx` file in a class path stops the run still going, with what it started, and runs the command again.
 - Changed `lime setup` to install libhxcpp, the continuation of hxcpp, in place of hxcpp, and to run its setup, which points the `hxcpp` haxelib at it so the compiler and every library that asks for hxcpp use it. Stock hxcpp, if installed, is left in place, and `haxelib run libhxcpp off` goes back to it. An `hxcpp` set with `haxelib dev` to a folder of your own is left as it is.
 - Changed the default iOS deployment target to 15.0, the oldest current Xcode versions build for.
 - Changed PNG and JPEG encoding and decoding on native targets to let the garbage collector run while they work, so an image encoded or decoded on another thread no longer holds up every collection until it finishes.
@@ -156,6 +160,10 @@ zzzzzzz Add Windows ARM64 Platform
 - Changed an OpenGL window whose pixel format the driver refuses, as over Remote Desktop, to try again with a basic one, and an application whose first window still can't be made to show why in a message box and exit, rather than run on with nothing on screen.
 - Changed setting `Window.frameRate` to the rate it already has to do nothing, and setting a new rate to keep the next frame's time rather than draw a frame at once.
 - Changed live resizing on Windows to draw each size the window takes, rather than stretch the last frame.
+- Changed native frame timing to use the performance counter in every profile, so a frame starts when it is due rather than on the next whole millisecond. `TimePrecision.MILLISECOND` keeps whole milliseconds.
+- Changed Windows applications that are waiting for a frame to be woken by mouse moves, touches and raw input at most once every 2 milliseconds, or every 8 with `FrameProfile.LOW_ENERGY`, so a mouse that reports thousands of times a second no longer wakes them for every report. A key or a mouse button still wakes them at once, every event is still handled before the next frame, and `FrameProfile.PRECISION` is woken as input comes.
+- Changed the frame after one that started a whole frame period late to come a whole period after it, as on HTML5, rather than part of a period after it.
+- Fixed frames coming at a fraction of the frame rate on macOS while the application is not in front. A window that can be seen keeps its frame rate; with every window minimised or hidden, macOS may still slow the application below `FrameOptions.backgroundFrameRate`, unless that is `0`.
 - Updated pixman and platform config for LLVM assembly fixes, ARM NEON, Android NDKs, and Apple platforms.
 - Updated MojoAL and gamepad mappings.
 - Updated SDL submodule to version 2.32.10.
@@ -320,6 +328,7 @@ zzzzzzz Add Windows ARM64 Platform
 - Fixed native HTTP requests not loading a `file:` URL, as AIR's `File.url` gives, whether written `file:///path`, `file:/path` or `file://localhost/path`.
 - Fixed `Image.colorTransform()` on native targets giving the wrong colors when two threads transform images at once.
 - Fixed a native window's size and position reading uninitialised memory when SDL can't read the window.
+- Fixed an iOS project without assets failing to build with Xcode 27, as the assets folder its Xcode project names wasn't made. tvOS projects get the folder too.
 
 8.3.2 (05/13/2026)
 ------------------

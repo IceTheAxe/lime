@@ -33,6 +33,7 @@ class ToolsTestMain
 		runner.addCase(new IOSOutputTest());
 		runner.addCase(new XCodeHelperTest());
 		runner.addCase(new WindowsOutputTest());
+		runner.addCase(new NativeFilesTest());
 		runner.addCase(new TemplateAssetOutputTest());
 		runner.addCase(new HashlinkHelperTest());
 		runner.addCase(new AppleOutputTest());
@@ -41,6 +42,7 @@ class ToolsTestMain
 		runner.addCase(new BuildEnvironmentTest());
 		runner.addCase(new CPPHelperTest());
 		runner.addCase(new LaunchArgumentsTest());
+		runner.addCase(new SourceWatcherTest());
 
 		// Each test is named as it starts, so a run that stops (the tools exit on errors) shows where
 		runner.onTestStart.add(function(handler)

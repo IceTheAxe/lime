@@ -17,6 +17,8 @@ class ApplicationTest extends Test
 	private var idleTimeChanged:Bool = false;
 	// The window events that came while counting, which the failures give
 	private var windowEvents:String = "";
+	// The share of a processor the application used while its minimised updates were counted
+	private var minimisedProcessorUse:Float = 0;
 	private var previousIdleCallback:Void->Void;
 
 	public function teardown():Void
@@ -51,7 +53,9 @@ class ApplicationTest extends Test
 
 	// While every window is minimised, frames come at backgroundFrameRate, 30 by default,
 	// however fast the application asks for them. The counts are per second of time
-	// measured, as a timer's second may run long on a busy machine.
+	// measured, as a timer's second may run long on a busy machine. macOS, which saves energy
+	// for an application nobody can see, may give fewer, as FrameOptions says, so there only
+	// the cap is held, and that frames still come.
 	@:timeout(15000)
 	public function testAMinimisedApplicationUpdatesAtItsBackgroundFrameRate(async:Async):Void
 	{
@@ -63,7 +67,8 @@ class ApplicationTest extends Test
 				return;
 			}
 
-			Assert.isTrue(count >= 10 && count <= 40, "a minimised application asking for 120 frames a second updated " + count + " times in a second; window events:" + windowEvents);
+			var floor = #if mac 1 #else 10 #end;
+			Assert.isTrue(count >= floor && count <= 40, "a minimised application asking for 120 frames a second updated " + count + " times in a second; window events:" + windowEvents);
 			async.done();
 		});
 	}
@@ -73,7 +78,8 @@ class ApplicationTest extends Test
 	{
 		countMinimisedUpdates(withBackgroundFrameRate(10), function(count)
 		{
-			if (count >= 0) Assert.isTrue(count >= 4 && count <= 14, "with a background frame rate of 10, a minimised application updated " + count + " times in a second; window events:" + windowEvents);
+			var floor = #if mac 1 #else 4 #end;
+			if (count >= 0) Assert.isTrue(count >= floor && count <= 14, "with a background frame rate of 10, a minimised application updated " + count + " times in a second; window events:" + windowEvents);
 			async.done();
 		});
 	}
@@ -89,6 +95,29 @@ class ApplicationTest extends Test
 			// above what testABackgroundFrameRateOfItsOwnIsKept allows a cap of 10.
 			var floor = #if mac 20 #else 36 #end;
 			if (count >= 0) Assert.isTrue(count >= floor, "with a background frame rate of 0, a minimised application asking for 120 frames a second updated " + count + " times in a second");
+			async.done();
+		});
+	}
+
+	// The uncap modes start each frame as the last one ends, which uses a whole processor. A
+	// minimised application's frames are still held to its background frame rate, and between them
+	// it sleeps as any other does. Five frames a second, so that what the frames themselves cost
+	// is little beside the waits between them.
+	@:timeout(15000)
+	public function testAMinimisedApplicationWaitsForItsFramesInTheHardUncapMode(async:Async):Void
+	{
+		var options = withBackgroundFrameRate(5);
+		options.uncapMode = lime.app.UncapMode.HARD;
+
+		countMinimisedUpdates(options, function(count)
+		{
+			if (count >= 0)
+			{
+				Assert.isTrue(count >= 2 && count <= 8, "with a background frame rate of 5, a minimised application in the hard uncap mode updated " + count + " times in a second; window events:" + windowEvents);
+				Assert.isTrue(minimisedProcessorUse < 0.6, "a minimised application in the hard uncap mode, updating " + count + " times a second, used "
+					+ Math.round(minimisedProcessorUse * 100) + "% of a processor");
+			}
+
 			async.done();
 		});
 	}
@@ -202,6 +231,7 @@ class ApplicationTest extends Test
 				var count = 0;
 				var listener = function(_:Int) count++;
 				var countStart = Timer.stamp();
+				var processorStart = Sys.cpuTime();
 				note("count");
 				application.onUpdate.add(listener);
 
@@ -209,6 +239,7 @@ class ApplicationTest extends Test
 				{
 					application.onUpdate.remove(listener);
 					var rate = Math.round(count / (Timer.stamp() - countStart));
+					minimisedProcessorUse = (Sys.cpuTime() - processorStart) / (Timer.stamp() - countStart);
 					restore();
 
 					// The tests go on once the windows are back

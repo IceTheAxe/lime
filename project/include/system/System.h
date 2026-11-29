@@ -28,8 +28,17 @@ namespace lime {
 
 			static void GCEnterBlocking ();
 			static void GCExitBlocking ();
+			// Leave the blocking region this thread is in, however deep, to read Haxe
+			// objects or allocate on the Haxe heap, then return to it at that depth
+			static int GCLeaveBlocking ();
+			static void GCReturnBlocking (int depth);
 			static void GCTryEnterBlocking ();
 			static void GCTryExitBlocking ();
+			#ifdef LIME_HASHLINK
+			// Memory of HashLink's collector that holds no pointers, for the buffer of a
+			// HashLink object, or null where the collector can't be asked for it
+			static void* GCAllocateBytes (int size);
+			#endif
 			static bool GetAllowScreenTimeout ();
 			static std::wstring* GetDeviceModel ();
 			static std::wstring* GetDeviceVendor ();

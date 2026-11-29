@@ -60,6 +60,30 @@ class ProjectHelper
 		}
 	}
 
+	/**
+		The running command without `-watch`, as the program and then each of its
+		arguments, for `-watch` to run again. Unlike `getCurrentCommand`, an
+		argument with spaces in it, such as the project's path, stays one argument.
+	**/
+	public static function getCurrentCommandArgs(args:Array<String> = null):Array<String>
+	{
+		args = (args != null ? args : Sys.args()).copy();
+		args.remove("-watch");
+
+		if (Haxelib.pathOverrides.exists("lime-tools"))
+		{
+			var tools = Haxelib.pathOverrides.get("lime-tools");
+
+			return ["neko", tools + "/tools.n"].concat(args);
+		}
+		else
+		{
+			args.pop();
+
+			return ["lime"].concat(args);
+		}
+	}
+
 	public static function getCurrentCommand():String
 	{
 		var args = Sys.args();
@@ -186,6 +210,35 @@ class ProjectHelper
 		}
 
 		return string;
+	}
+
+	/**
+		Keeps each window's scale as it was created, with `lime_disable_window_scale_change`,
+		for a project that uses OpenFL 9.5.2 or earlier. Those versions read the scale once,
+		so a window that followed a change of the display's scale would be drawn at the old
+		one. A project can define `lime_window_scale_change` to follow it anyway.
+	**/
+	public static function keepWindowScaleForOlderOpenFL(project:HXProject):Void
+	{
+		if (project.haxedefs.exists("lime_disable_window_scale_change") || project.haxedefs.exists("lime_window_scale_change"))
+		{
+			return;
+		}
+
+		for (haxelib in project.haxelibs)
+		{
+			if (haxelib.name == "openfl")
+			{
+				var version:Version = Haxelib.getVersion(haxelib);
+
+				if (version != null && version < ("9.5.3" : Version))
+				{
+					project.haxedefs.set("lime_disable_window_scale_change", "1");
+				}
+
+				return;
+			}
+		}
 	}
 
 	/**

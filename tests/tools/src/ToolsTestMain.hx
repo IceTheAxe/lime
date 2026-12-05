@@ -14,25 +14,34 @@ class ToolsTestMain
 		}
 
 		var runner = new Runner();
+		runner.addCase(new DesktopSourceTest());
 		runner.addCase(new ConditionalsTest());
 		runner.addCase(new MetaAndAppTest());
 		runner.addCase(new WindowTest());
 		runner.addCase(new IncludeTest());
 		runner.addCase(new HaxelibTest());
+		runner.addCase(new OpenFLWindowScaleTest());
 		runner.addCase(new HaxeArgumentsTest());
 		runner.addCase(new AssetsTest());
 		runner.addCase(new AssetEmbeddingTest());
+		runner.addCase(new NativeAssetOutputTest());
+		runner.addCase(new PackedLibraryTest());
+		runner.addCase(new EmbeddedLibraryTest());
 		runner.addCase(new ConfigTest());
 		runner.addCase(new ProjectElementsTest());
 		runner.addCase(new ConfigDataTest());
 		runner.addCase(new TemplateContextTest());
 		runner.addCase(new HTML5OutputTest());
+		runner.addCase(new ElectronOutputTest());
 		runner.addCase(new AndroidOutputTest());
 		runner.addCase(new LimeNineWarningTest());
 		runner.addCase(new AndroidIconTest());
 		runner.addCase(new IOSOutputTest());
+		runner.addCase(new TVOSOutputTest());
+		runner.addCase(new AppleRebuildTest());
 		runner.addCase(new XCodeHelperTest());
 		runner.addCase(new WindowsOutputTest());
+		runner.addCase(new WindowsCrossBuildTest());
 		runner.addCase(new NativeFilesTest());
 		runner.addCase(new TemplateAssetOutputTest());
 		runner.addCase(new HashlinkHelperTest());
@@ -40,9 +49,19 @@ class ToolsTestMain
 		runner.addCase(new OpenURLTest());
 		runner.addCase(new NativeSourcesTest());
 		runner.addCase(new BuildEnvironmentTest());
+		runner.addCase(new DiagnoseTest());
 		runner.addCase(new CPPHelperTest());
 		runner.addCase(new LaunchArgumentsTest());
+		runner.addCase(new CommandLineTest());
+		runner.addCase(new WebServerTest());
 		runner.addCase(new SourceWatcherTest());
+		runner.addCase(new UnitTestSourcesTest());
+		runner.addCase(new WorkflowTest());
+		runner.addCase(new AndroidSourceTest());
+		runner.addCase(new ChangelogTest());
+		runner.addCase(new NativePrimitivesTest());
+		runner.addCase(new NativeBuildFlagsTest());
+		runner.addCase(new VulkanSourceTest());
 
 		// Each test is named as it starts, so a run that stops (the tools exit on errors) shows where
 		runner.onTestStart.add(function(handler)

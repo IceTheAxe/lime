@@ -3,6 +3,7 @@ package lime._internal.backend.native;
 import haxe.io.Bytes;
 import lime.net.WebSocket;
 import lime.net.WebSocketError;
+import lime.system.CFFI;
 #if (haxe4 && (cpp || hl || neko))
 import wsproto.socket.Connection;
 import wsproto.socket.ConnectionError;
@@ -34,6 +35,11 @@ class NativeWebSocket
 	// Lime's own, so a library polling wsproto's shared loop from a thread
 	// of its own is not polled here as well
 	private static var loop:Loop;
+	private static inline var ABANDONED_POLL_MS = 1000.0;
+	#if (!macro && lime_cffi && lime_curl)
+	private static var trustedCertificates:sys.ssl.Certificate;
+	private static var trustedCertificatesLoaded:Bool = false;
+	#end
 	#end
 
 	private var parent:WebSocket;
@@ -81,6 +87,9 @@ class NativeWebSocket
 		connection.maxQueuedBytes = maxQueuedBytes;
 		connection.pingInterval = pingInterval / 1000;
 		connection.verifyCertificates = parent.verifyCertificates;
+		#if (!macro && lime_cffi && lime_curl)
+		if (parent.verifyCertificates) connection.certificateAuthority = getTrustedCertificates();
+		#end
 		adopt(connection);
 
 		connection.connect(url, protocols, timeout > 0 ? timeout / 1000 : 0);
@@ -196,6 +205,13 @@ class NativeWebSocket
 		#end
 	}
 
+	public function pong(data:Bytes):Void
+	{
+		#if (haxe4 && (cpp || hl || neko))
+		if (connection != null && connection.connected) connection.pong(data);
+		#end
+	}
+
 	public function send(data:Bytes, offset:Int, length:Int):Bool
 	{
 		#if (haxe4 && (cpp || hl || neko))
@@ -260,6 +276,7 @@ class NativeWebSocket
 		connection.onOpen = function() parent.onConnect.dispatch();
 		connection.onText = function(text) parent.onText.dispatch(text);
 		connection.onBinary = function(data) parent.onData.dispatch(data);
+		connection.onPong = function(data) parent.onPong.dispatch(data);
 		connection.onError = function(error, message) parent.onError.dispatch(toWebSocketError(error), message);
 		connection.onClose = function(code, reason) parent.onClose.dispatch(code, reason);
 	}
@@ -285,7 +302,18 @@ class NativeWebSocket
 		{
 			loop = new Loop();
 			NativeApplication.__updateWebSockets = __update;
-			NativeApplication.__webSocketsActive = function() return loop.active;
+			NativeApplication.__webSocketsPollDelay = function()
+			{
+				if (@:privateAccess loop.__connections.length > 0 || @:privateAccess loop.__servers.length > 0) return 0.0;
+
+				// A connect given up on while its thread still waits, as for an
+				// address nobody answers, holds nothing the application hears
+				// of: the loop only closes what it opens, once it does. That can
+				// take the system's connect timeout, minutes on Linux, so it is
+				// looked at once a second, where each frame period kept an
+				// application at an idle frame rate awake for as long
+				return loop.active ? ABANDONED_POLL_MS : Math.POSITIVE_INFINITY;
+			};
 
 			#if (!macro && lime_cffi)
 			// Haxe's standard library has no secure source for a client's
@@ -300,6 +328,28 @@ class NativeWebSocket
 		return loop;
 	}
 
+	#if (!macro && lime_cffi && lime_curl)
+	// The authorities native HTTPRequest trusts: the system's, and Lime's own
+	// list where the system's cannot be read, as on iOS. Null leaves wsproto
+	// to load the system's.
+	private static function getTrustedCertificates():sys.ssl.Certificate
+	{
+		if (!trustedCertificatesLoaded)
+		{
+			trustedCertificatesLoaded = true;
+
+			try
+			{
+				var pem = CFFI.stringValue(NativeCFFI.lime_curl_get_certificates());
+				if (pem != null && pem != "") trustedCertificates = sys.ssl.Certificate.fromString(pem);
+			}
+			catch (_:Dynamic) {}
+		}
+
+		return trustedCertificates;
+	}
+	#end
+
 	// The connection there was, let go of without events: one still open
 	// finishes its closing handshake on its own
 	private function release():Void
@@ -311,6 +361,7 @@ class NativeWebSocket
 		connection.onOpen = null;
 		connection.onText = null;
 		connection.onBinary = null;
+		connection.onPong = null;
 		connection.onError = null;
 		connection.onClose = null;
 		connection.close(1000);

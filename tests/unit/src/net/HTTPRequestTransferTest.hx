@@ -80,8 +80,8 @@ class HTTPRequestTransferTest extends Test
 		});
 	}
 
+	// libcurl 8.23 reports a response cut off in its headers as complete, and Lime took it as one (#2708)
 	@:timeout(10000)
-	@Ignored("libcurl 8.23 reports a response cut off in its headers as complete")
 	public function testAServerThatClosesPartwayThroughTheHeaderFails(async:Async):Void
 	{
 		var server = serve(function(_) return ScriptedResponse.rawText("HTTP/1.1 200 OK\r\nContent-Type: text/pl"));
@@ -414,6 +414,196 @@ class HTTPRequestTransferTest extends Test
 				}
 			});
 		}
+	}
+
+	@:timeout(15000)
+	public function testACancelledFileLoadDoesNotFinish(async:Async):Void
+	{
+		// The load thread is busy with a large file, so the cancelled load is still
+		// queued when it is cancelled, and when it is loaded again
+		var large = Sys.getCwd() + "lime-test-cancel-large.bin";
+		var first = Sys.getCwd() + "lime-test-cancel-first.txt";
+		var second = Sys.getCwd() + "lime-test-cancel-second.txt";
+		sys.io.File.saveBytes(large, Bytes.alloc(32 * 1024 * 1024));
+		sys.io.File.saveContent(first, "first");
+		sys.io.File.saveContent(second, "second");
+
+		var busy = new HTTPRequest<Bytes>();
+		var cancelled = new HTTPRequest<String>();
+		var reloaded = new HTTPRequest<String>();
+
+		var cancelledOutcome:LoadOutcome<String> = null;
+		var staleOutcome:LoadOutcome<String> = null;
+		var reloadedOutcome:LoadOutcome<String> = null;
+
+		LoadOutcome.watch(busy.load(large), async, function(_) {});
+		LoadOutcome.watch(cancelled.load(first), async, function(result) cancelledOutcome = result);
+		cancelled.cancel();
+		LoadOutcome.watch(reloaded.load(first), async, function(result) staleOutcome = result);
+		reloaded.cancel();
+		LoadOutcome.watch(reloaded.load(second), async, function(result) reloadedOutcome = result);
+
+		ScriptedServer.poll(function() return reloadedOutcome != null, 10, function(finished)
+		{
+			// A moment for the cancelled loads to show
+			haxe.Timer.delay(function()
+			{
+				Assert.isTrue(finished, "the load after cancelling never finished");
+				if (reloadedOutcome != null)
+				{
+					Assert.isTrue(reloadedOutcome.completed, Std.string(reloadedOutcome));
+					Assert.equals("second", reloadedOutcome.value);
+				}
+				Assert.isNull(cancelledOutcome, "the cancelled load " + cancelledOutcome);
+				Assert.isNull(staleOutcome, "the load cancelled before loading again " + staleOutcome);
+				for (path in [large, first, second]) sys.FileSystem.deleteFile(path);
+				async.done();
+			}, 300);
+		});
+	}
+
+	@:timeout(15000)
+	public function testCancellingAnotherRequestFromAProgressHandler(async:Async):Void
+	{
+		// Both bodies come in pieces, so both requests report progress on the same ticks
+		var server = serve(function(_)
+		{
+			var response = ScriptedResponse.bytes(200, Bytes.alloc(64 * 1024));
+			response.pieceSize = 1024;
+			response.pause = 0.002;
+			return response;
+		});
+
+		var first = new HTTPRequest<Bytes>();
+		var second = new HTTPRequest<Bytes>();
+		var firstOutcome:LoadOutcome<Bytes> = null;
+		var secondOutcome:LoadOutcome<Bytes> = null;
+		var secondProgressAfterCancel = false;
+		var cancelledSecond = false;
+
+		var firstFuture = first.load(server.url("/first"));
+		firstFuture.onProgress(function(_, _)
+		{
+			if (!cancelledSecond)
+			{
+				cancelledSecond = true;
+				second.cancel();
+			}
+		});
+		LoadOutcome.watch(firstFuture, async, function(result) firstOutcome = result);
+		var future = second.load(server.url("/second"));
+		future.onProgress(function(_, _) if (cancelledSecond) secondProgressAfterCancel = true);
+		LoadOutcome.watch(future, async, function(result) secondOutcome = result);
+
+		ScriptedServer.poll(function() return firstOutcome != null, 10, function(finished)
+		{
+			haxe.Timer.delay(function()
+			{
+				Assert.isTrue(finished, "the first request never finished");
+				Assert.isTrue(firstOutcome != null && firstOutcome.completed, Std.string(firstOutcome));
+				Assert.isTrue(cancelledSecond, "the first request reported no progress");
+				Assert.isFalse(secondProgressAfterCancel, "the cancelled request reported progress");
+				Assert.isNull(secondOutcome, "the cancelled request " + secondOutcome);
+				async.done();
+			}, 300);
+		});
+	}
+
+	@:timeout(10000)
+	public function testCancellingFromTheLastProgressReport(async:Async):Void
+	{
+		// A chunked body has no length, so only the last report has loaded == total
+		var server = serve(function(_)
+		{
+			var response = new ScriptedResponse(200);
+			response.chunks = [Bytes.ofString("first "), Bytes.ofString("last")];
+			return response;
+		});
+
+		var request = new HTTPRequest<String>();
+		var outcome:LoadOutcome<String> = null;
+		var cancelled = false;
+		var future = request.load(server.url("/chunked"));
+		future.onProgress(function(loaded, total)
+		{
+			if (loaded > 0 && loaded == total && !cancelled)
+			{
+				cancelled = true;
+				request.cancel();
+			}
+		});
+		LoadOutcome.watch(future, async, function(result) outcome = result);
+
+		ScriptedServer.poll(function() return cancelled, 5, function(_)
+		{
+			haxe.Timer.delay(function()
+			{
+				Assert.isTrue(cancelled, "the last progress report never came");
+				Assert.isNull(outcome, "the load cancelled from its progress handler " + outcome);
+				async.done();
+			}, 300);
+		});
+	}
+
+	// Loading again gave the new load a handle of its own and left the transfer it replaced running, which a stalled
+	// server never ends: its connection stayed open for as long as the application ran (#2585)
+	@:timeout(20000)
+	public function testLoadingAgainStopsTheTransferItReplaces(async:Async):Void
+	{
+		var server = serve(function(request)
+		{
+			if (request.path == "/stalls") return ScriptedResponse.unanswered();
+			return ScriptedResponse.text(200, "ok");
+		});
+
+		var request = new HTTPRequest<String>();
+		request.load(server.url("/stalls"));
+
+		// The first transfer has reached the server before the request is loaded again
+		ScriptedServer.poll(function() return server.requests().length > 0, 5, function(arrived)
+		{
+			Assert.isTrue(arrived, "the first load never reached the server");
+
+			LoadOutcome.watch(request.load(server.url("/answers")), async, function(outcome)
+			{
+				Assert.isTrue(outcome.completed, Std.string(outcome));
+
+				ScriptedServer.poll(function() return server.countDisconnects() > 0, 5, function(closed)
+				{
+					Assert.isTrue(closed, "the transfer the second load replaced still held its connection 5 seconds later");
+					async.done();
+				});
+			});
+		});
+	}
+
+	// A URL was told from a file path by finding http:// or https:// anywhere in it, case-sensitively, so an HTTP URL
+	// with its scheme in capitals was read as a file, and another scheme's URL with http:// later in it went to curl (#2611)
+	@:timeout(10000)
+	public function testAnHTTPSchemeInCapitalsIsAURL(async:Async):Void
+	{
+		var server = serve(function(request) return ScriptedResponse.text(200, "answered"));
+		var request = new HTTPRequest<String>();
+		LoadOutcome.watch(request.load(StringTools.replace(server.url("/capitals"), "http://", "HTTP://")), async, function(outcome)
+		{
+			Assert.isTrue(outcome.completed, "HTTP:// was not loaded as a URL: " + outcome);
+			Assert.equals(1, server.requests().length, "the server was not asked");
+			async.done();
+		});
+	}
+
+	@:timeout(10000)
+	public function testAnotherSchemeWithHTTPInItIsNotSentToCurl(async:Async):Void
+	{
+		var ftp = new CountingListener();
+		var request = new HTTPRequest<String>();
+		LoadOutcome.watch(request.load("ftp://127.0.0.1:" + ftp.port + "/list?next=http://127.0.0.1/"), async, function(outcome)
+		{
+			ftp.stop();
+			Assert.isTrue(outcome.failed, "an ftp:// URL loaded: " + outcome);
+			Assert.equals(0, ftp.connections(), "an ftp:// URL with http:// later in it was sent to curl, which connected to the FTP port");
+			async.done();
+		});
 	}
 
 	private function serve(answer:RecordedRequest->ScriptedResponse):ScriptedServer

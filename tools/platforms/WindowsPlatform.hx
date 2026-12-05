@@ -132,6 +132,13 @@ class WindowsPlatform extends PlatformTarget
 		defaults.merge(project);
 		project = defaults;
 
+		// High DPI is turned on by the application itself, from this define, where only Lime's own ApplicationMain
+		// template did it, so OpenFL's and a project's own didn't (#2606)
+		for (window in project.windows)
+		{
+			if (window.allowHighDPI) project.haxedefs.set("lime_allow_high_dpi", "1");
+		}
+
 		for (excludeArchitecture in project.excludeArchitectures)
 		{
 			project.architectures.remove(excludeArchitecture);
@@ -187,6 +194,11 @@ class WindowsPlatform extends PlatformTarget
 		else
 		{
 			targetType = "cpp";
+		}
+
+		if (targetType == "neko" && System.hostPlatform != WINDOWS && command != "display" && command != "clean" && command != "rebuild")
+		{
+			warnNekoFromOtherHost();
 		}
 
 		isARM64 = project.targetFlags.exists("arm64") || project.defines.exists("arm64");
@@ -321,10 +333,21 @@ class WindowsPlatform extends PlatformTarget
 		}
 		else
 		{
+			// A library in an ndll folder, as lime-angle has one for each architecture, is copied only from the folder
+			// for the build's architecture
+			var libraryFolder = "Windows" + (is64 ? "64" : "");
+
 			for (dependency in project.dependencies)
 			{
 				if (StringTools.endsWith(dependency.path, ".dll"))
 				{
+					var folder = Path.withoutDirectory(Path.directory(dependency.path));
+
+					if ((folder == "Windows" || folder == "Windows64") && folder != libraryFolder)
+					{
+						continue;
+					}
+
 					var fileName = Path.withoutDirectory(dependency.path);
 					copyIfNewer(dependency.path, applicationDirectory + "/" + fileName);
 				}
@@ -1107,6 +1130,16 @@ class WindowsPlatform extends PlatformTarget
 			context.RC_PACKAGE = rcString(context.APP_PACKAGE);
 			ProjectHelper.recursiveSmartCopyTemplate(project, "windows/resource", targetDirectory + "/obj", context);
 
+			// The executable's icon is given only by the resource file since 8.4, and one a project made
+			// from Lime 8.3's has no ICON line, so its executable would have no icon (#2604)
+			var resourceFile = System.findTemplate(project.templatePaths, "windows/resource/ApplicationMain.rc", false);
+			if (resourceFile != null && FileSystem.exists(resourceFile)
+				&& !~/\sICON\s/.match(File.getContent(resourceFile)))
+			{
+				Log.warn("The project's windows/resource/ApplicationMain.rc has no ICON line, so the executable has no icon. Add this line to it: "
+					+ "::if (HAS_ICON)::IDI_ICON1 ICON \"ApplicationMain.ico\" /* ::ICON_HASH:: */::end::");
+			}
+
 			if (project.targetFlags.exists("static"))
 			{
 				ProjectHelper.recursiveSmartCopyTemplate(project, "cpp/static", targetDirectory + "/obj", context);
@@ -1379,6 +1412,25 @@ class WindowsPlatform extends PlatformTarget
 			process.close();
 		}
 		// TODO 		if (targetType == "winrt" && project.targetFlags.exists("appx"))
+	}
+
+	// On another host, the Windows target is Neko unless a target is given, and Neko boots the
+	// host's own executable, which is copied in as the .exe, so Windows can't start it
+	private function warnNekoFromOtherHost():Void
+	{
+		var host = System.hostPlatform == MAC ? "macOS" : "Linux";
+		var instead = "-cpp to compile the application for Windows with MinGW-w64, or -hl to run it on HashLink.";
+
+		if (targetFlags != null && targetFlags.exists("neko"))
+		{
+			Log.warn("Neko makes a " + host + " executable, which Windows can't start, so a Windows build made on " + host + " with -neko won't run on Windows. Use "
+				+ instead);
+		}
+		else
+		{
+			Log.warn("Windows builds made on " + host + " use Neko unless -cpp or -hl is given, and Neko makes a " + host
+				+ " executable, which Windows can't start. Add " + instead);
+		}
 	}
 
 	public function winrtRun(arguments:Array<String>):Void

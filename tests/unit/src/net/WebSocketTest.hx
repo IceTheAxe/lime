@@ -19,7 +19,6 @@ import utest.Test;
 @:access(lime._internal.backend.native.NativeWebSocket)
 @:access(lime.net.WebSocket)
 @:access(net.HTTPSTest)
-@:access(wsproto.Session)
 class WebSocketTest extends Test
 {
 	public function new()
@@ -146,15 +145,39 @@ class WebSocketTest extends Test
 		var client = track(new WebSocket());
 		var errors:Array<WebSocketError> = [];
 		var closed = -1;
-		client.onError.add(function(error, _) errors.push(error));
-		client.onClose.add(function(code, _) closed = code);
 		var started = Timer.stamp();
+		var erredAfter = -1;
+		client.onError.add(function(error, _)
+		{
+			errors.push(error);
+			if (erredAfter < 0) erredAfter = Math.round((Timer.stamp() - started) * 1000);
+		});
+		client.onClose.add(function(code, _) closed = code);
 		client.connect("ws://10.255.255.1:81/", null, 300);
 		Assert.isTrue(pump(function() return closed != -1, 5), "the connect did not time out");
+
+		// A network can answer for the address at once that it can't be reached, as an Intel macOS runner's did in
+		// 67 ms, before the timeout could have run, and the client says so. Nothing waited there, so the timeout
+		// isn't tested. A failure that comes once the timeout has passed still fails the test
+		if (errors.length == 1 && errors[0] == WebSocketError.CONNECT_FAILED && erredAfter < 250)
+		{
+			trace("The network refused 10.255.255.1 after " + erredAfter + " ms, so the connect's timeout wasn't tested here");
+			Assert.pass();
+			return;
+		}
+
 		Assert.equals(1006, closed);
 		Assert.equals(1, errors.length);
-		Assert.equals(WebSocketError.TIMEOUT, errors[0]);
+		Assert.equals(WebSocketError.TIMEOUT, errors[0], "the connect ended with error " + errors[0] + " after " + erredAfter + " ms");
 		Assert.isTrue(Timer.stamp() - started < 3, "took " + (Timer.stamp() - started) + " s");
+
+		#if (lime_cffi && !macro && (cpp || hl || neko))
+		// The connect's thread waits on, given up on, for as long as the system lets it. It holds nothing the
+		// application hears of, so the loop isn't asked to come back for it each frame period, which kept an
+		// application at an idle frame rate awake for minutes
+		var delay:Float = @:privateAccess lime._internal.backend.native.NativeApplication.__webSocketsPollDelay();
+		Assert.isTrue(delay >= 1000, "with only a connect given up on left, the WebSockets are polled in " + delay + " ms");
+		#end
 	}
 
 	public function testANonsenseURLFails():Void
@@ -216,17 +239,55 @@ class WebSocketTest extends Test
 	public function testAPingIsAnswered():Void
 	{
 		var server = echoServer();
+		var heard:Array<Bytes> = [];
+		server.onConnect.add(function(socket) socket.onPong.add(function(data) heard.push(data)));
 		var client = track(new WebSocket());
 		var connected = false;
+		var pongs:Array<Bytes> = [];
 		client.onConnect.add(function() connected = true);
+		client.onPong.add(function(data) pongs.push(data));
 		client.connect("ws://127.0.0.1:" + server.localPort + "/");
 		Assert.isTrue(pump(function() return connected));
 
-		var native:lime._internal.backend.native.NativeWebSocket = client.__backend;
-		var connection = native.connection;
-		connection.__hasTimeoutPotential = true;
+		// The pong that answers a ping carries what the ping did
 		client.ping(Bytes.ofString("are you there"));
-		Assert.isTrue(pump(function() return !connection.__hasTimeoutPotential), "no pong came back");
+		Assert.isTrue(pump(function() return pongs.length == 1), "no pong came back");
+		Assert.equals("are you there", pongs[0].toString());
+
+		client.ping();
+		Assert.isTrue(pump(function() return pongs.length == 2), "no pong came back for a ping with no data");
+		Assert.equals(0, pongs[1].length);
+
+		// The end that answered heard pings, and no pong
+		Assert.equals(0, heard.length);
+	}
+
+	public function testAPongIsSent():Void
+	{
+		var server = echoServer();
+		var heard:Array<Bytes> = [];
+		server.onConnect.add(function(socket) socket.onPong.add(function(data) heard.push(data)));
+		var client = track(new WebSocket());
+		var connected = false;
+		var answers = 0;
+		client.onConnect.add(function() connected = true);
+		client.onPong.add(function(_) answers++);
+		client.connect("ws://127.0.0.1:" + server.localPort + "/");
+		Assert.isTrue(pump(function() return connected));
+
+		// The server's end hears each pong, with what it carries
+		client.pong(Bytes.ofString("still here"));
+		client.pong();
+		Assert.isTrue(pump(function() return heard.length == 2), "the pongs did not arrive");
+		Assert.equals("still here", heard[0].toString());
+		Assert.equals(0, heard[1].length);
+
+		// More than a control frame carries is not sent, and nothing answers a pong
+		client.pong(Bytes.alloc(126));
+		pump(function() return false, 0.2);
+		Assert.equals(2, heard.length);
+		Assert.equals(0, answers);
+		Assert.isTrue(client.connected);
 	}
 
 	public function testAMessageTooLongClosesWith1009():Void
@@ -292,6 +353,37 @@ class WebSocketTest extends Test
 		Assert.equals(1, errors.length, messages.join("; "));
 		Assert.equals(WebSocketError.CERTIFICATE_REJECTED, errors[0], messages.join("; "));
 	}
+
+	// Neko's connection to this server ends before the upgrade is answered, with
+	// either set of authorities
+	#if (!neko && lime_curl && target.threaded)
+	public function testSecureWebSocketsTrustWhatHTTPRequestTrusts():Void
+	{
+		// A public wss:// server whose certificate native HTTPRequest trusts verifies
+		// here too, from the same authorities. Needs a network.
+		var result = HTTPSTest.fetch("https://echo.websocket.org/");
+
+		// It skipped on any result but OK, so a certificate error passed it too, the fault it is here for (#2670)
+		if (HTTPSTest.skippedForNoNetwork(result.code, "WebSocket certificates")) return;
+		if (result.code != lime.net.curl.CURLCode.OK)
+		{
+			Assert.fail("HTTPRequest's authorities rejected the wss:// server's certificate: " + lime.net.curl.CURL.strerror(result.code));
+			return;
+		}
+
+		var client = track(new WebSocket());
+		var heard:Array<String> = [];
+		var echoed:String = null;
+		client.onConnect.add(function() client.sendText("over the internet"));
+		client.onText.add(function(text) if (text == "over the internet") echoed = text);
+		client.onError.add(function(error, message) heard.push((error : Int) + " " + message));
+		client.connect("wss://echo.websocket.org/", null, 10000);
+		Assert.isTrue(pump(function() return echoed != null || heard.length > 0, 15), "nothing came back over wss://");
+		Assert.same([], heard, heard.join("; "));
+		Assert.equals("over the internet", echoed);
+		Assert.notNull(lime._internal.backend.native.NativeWebSocket.trustedCertificates, "the WebSocket was not given HTTPRequest's authorities");
+	}
+	#end
 
 	public function testASecureConnectToAServerWithoutTlsFails():Void
 	{

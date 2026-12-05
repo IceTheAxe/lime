@@ -1756,27 +1756,35 @@ jobs:
           echo "HAXEPATH=$Env:HAXE_STD_PATH\.." >> $Env:GITHUB_ENV
 
       - name: Install Haxe dependencies
-        run: |
-          # Lime 8.4.0 split these out of the core library. The windows job
-          # installs all four; missing ones make `haxelib run lime` fail with
-          # "Could not find haxelib lime" right after `haxelib dev lime`.
-          # OpenAL 1.25.2 / new bindings need native-desktop 1.2.2 (GetApplicationMenu) and StageWebView 1.1.1,
-          # matching the upstream jobs' install-haxelib-libraries versions (wsproto 1.1.2).
-          haxelib install native-desktop 1.2.2 --quiet
-          haxelib install native-ipc 1.0.0 --quiet
-          haxelib install StageWebView 1.1.1 --quiet
-          haxelib install wsproto 1.1.2 --quiet
-          # tools/tools.hxml now requires crossbyte (upstream 3015a6e58b)
-          haxelib install crossbyte 1.0.1 --quiet
-          # OpenAL Soft 1.25.2 needs C++20 (hxcpp >= 4.3.135), and on the new VS2026
-          # (VS18) runners hxcpp 4.3.184's msvc-arm64-setup.bat uses "VsDevCmd -arch=arm64",
-          # which now yields bin/HostARM64/ARM64/cl.exe (cannot run on x64 runner) ->
-          # "Process creation failure : cl.exe". TieGao/hxcpp master carries the fix
-          # (commit f54b15af: vcvarsall.bat amd64_arm64 cross-compile). Use that instead.
-          haxelib git hxcpp https://github.com/TieGao/hxcpp.git master --always
-          haxelib install format --quiet
-          haxelib install hxp --quiet
-          haxelib install utest --quiet
+        uses: ./.github/actions/install-haxelib-libraries
+        with:
+          libraries: |
+            native-desktop 1.2.2
+            native-ipc 1.0.0
+            StageWebView 1.1.2
+            wsproto 1.2.0
+            crossbyte 1.0.1
+            lime-mesa 1.0.0
+            lime-angle 1.1.0
+            format 3.8.0
+            hxp 1.3.1
+            utest 1.13.2
+            libhxcpp 6.0.4
+
+      # OpenAL Soft 1.25.2 needs C++20 (hxcpp >= 4.3.135), and on the new VS2026
+      # (VS18) runners hxcpp 4.3.184's msvc-arm64-setup.bat uses "VsDevCmd -arch=arm64",
+      # which now yields bin/HostARM64/ARM64/cl.exe (cannot run on x64 runner) ->
+      # "Process creation failure : cl.exe". TieGao/hxcpp master carries the fix
+      # (commit f54b15af: vcvarsall.bat amd64_arm64 cross-compile). Use that instead.
+      - name: Use hxcpp with the VS2026 ARM64 fix
+        shell: bash
+        run: haxelib git hxcpp https://github.com/TieGao/hxcpp.git master --always
+
+      # The upstream CI refactor made `haxelib run lime` need libhxcpp set up.
+      # Without it rebuild-lime-tools fails with "Could not find haxelib lime".
+      - name: Set up libhxcpp
+        shell: bash
+        run: haxelib run libhxcpp setup
 
       # CrossByte needs Haxe 4.3 to build the tools, then return to the job's own Haxe
       - uses: ./.github/actions/rebuild-lime-tools

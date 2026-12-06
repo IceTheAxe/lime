@@ -45,7 +45,11 @@ namespace lime {
 
 		} else {
 
-			result = spng_set_png_buffer (ctx, resource->data->b, resource->data->length);
+			// A copy of the encoded bytes, so that nothing below reads Haxe memory
+			data = new Bytes ();
+			data->Resize (resource->data->length);
+			memcpy (data->b, resource->data->b, resource->data->length);
+			result = spng_set_png_buffer (ctx, data->b, data->length);
 
 		}
 
@@ -56,63 +60,79 @@ namespace lime {
 			return false;
 		}
 
+		// spng only reads the encoded bytes and writes the image's own buffer, so
+		// the collector needn't wait for this thread: a decode on a worker thread
+		// otherwise holds up every collection until it finishes
+		System::GCEnterBlocking ();
+
+		bool decoded = true;
 		struct spng_ihdr ihdr;
+
 		result = spng_get_ihdr (ctx, &ihdr);
 
 		if (result != SPNG_OK) {
-			spng_ctx_free (ctx);
-			if (file) lime::fclose (file);
-			if (data) delete data;
-			return false;
-		}
 
-		if (decodeData) {
+			decoded = false;
+
+		} else if (decodeData) {
+
 			size_t imageSize = 0;
 			result = spng_decoded_image_size (ctx, SPNG_FMT_RGBA8, &imageSize);
 
 			if (result != SPNG_OK) {
-				spng_ctx_free (ctx);
-				if (file) lime::fclose (file);
-				if (data) delete data;
-				return false;
-			}
 
-			imageBuffer->Resize (ihdr.width, ihdr.height, 32);
+				decoded = false;
 
-			unsigned char *bytes = imageBuffer->data->buffer->b;
-			result = spng_decode_image (ctx, bytes, imageSize, SPNG_FMT_RGBA8, SPNG_DECODE_TRNS);
+			} else {
 
-			if (result != SPNG_OK) {
-				spng_ctx_free (ctx);
-				if (file) lime::fclose (file);
-				if (data) delete data;
-				return false;
-			}
+				// May step out of the blocking region to make the image's buffer, the Haxe
+				// buffer itself where that can be written from here
+				if (!imageBuffer->ResizeForDecode (ihdr.width, ihdr.height, 32)) {
 
-			imageBuffer->format = BGRA32;
-			imageBuffer->premultiplied = true;
+					// Too large for its size to be held, so nothing is decoded (#2564)
+					decoded = false;
 
-			bool transparent = false;
+				} else {
 
-			for (size_t i = 0; i + 3 < imageSize; i += 4) {
-				unsigned int r = bytes[i];
-				unsigned int g = bytes[i + 1];
-				unsigned int b = bytes[i + 2];
-				unsigned int a = bytes[i + 3];
+					unsigned char *bytes = imageBuffer->data->buffer->b;
+					result = spng_decode_image (ctx, bytes, imageSize, SPNG_FMT_RGBA8, SPNG_DECODE_TRNS);
 
-				if (a != 255) {
-					transparent = true;
-					r = (r * a + 127) / 255;
-					g = (g * a + 127) / 255;
-					b = (b * a + 127) / 255;
+					if (result != SPNG_OK) {
+
+						decoded = false;
+
+					} else {
+
+						imageBuffer->format = BGRA32;
+						imageBuffer->premultiplied = true;
+
+						bool transparent = false;
+
+						for (size_t i = 0; i + 3 < imageSize; i += 4) {
+							unsigned int r = bytes[i];
+							unsigned int g = bytes[i + 1];
+							unsigned int b = bytes[i + 2];
+							unsigned int a = bytes[i + 3];
+
+							if (a != 255) {
+								transparent = true;
+								r = (r * a + 127) / 255;
+								g = (g * a + 127) / 255;
+								b = (b * a + 127) / 255;
+							}
+
+							bytes[i] = (unsigned char)b;
+							bytes[i + 1] = (unsigned char)g;
+							bytes[i + 2] = (unsigned char)r;
+						}
+
+						imageBuffer->transparent = transparent;
+
+					}
+
 				}
 
-				bytes[i] = (unsigned char)b;
-				bytes[i + 1] = (unsigned char)g;
-				bytes[i + 2] = (unsigned char)r;
 			}
-
-			imageBuffer->transparent = transparent;
 
 		} else {
 
@@ -125,7 +145,9 @@ namespace lime {
 		if (file) lime::fclose (file);
 		if (data) delete data;
 
-		return true;
+		System::GCExitBlocking ();
+
+		return decoded;
 
 	}
 
@@ -165,7 +187,9 @@ namespace lime {
 
 		if (width <= 0 || height <= 0) return false;
 
-		unsigned char* src = imageBuffer->data->buffer->b;
+		// From the view's start in its buffer, where the bytes ahead of a view
+		// partway into its buffer were encoded (#2642)
+		unsigned char* src = imageBuffer->data->buffer->b + imageBuffer->data->byteOffset;
 		if (!src) return false;
 
 		size_t rowBytes = (size_t)width * 4;
@@ -282,7 +306,9 @@ namespace lime {
 		}
 
 		size_t len = (size_t)imageBuffer->Stride () * (size_t)imageBuffer->height;
-		unsigned char* imageData = imageBuffer->data->buffer->b;
+		// From the view's start in its buffer, where the bytes ahead of a view
+		// partway into its buffer were encoded (#2642)
+		unsigned char* imageData = imageBuffer->data->buffer->b + imageBuffer->data->byteOffset;
 		unsigned char* tempData = NULL;
 
 		if (imageBuffer->format != RGBA32 || imageBuffer->premultiplied) {

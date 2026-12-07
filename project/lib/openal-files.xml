@@ -25,6 +25,8 @@
 
         <!-- OpenAL Soft's default STL hardening level ("Performance") -->
         <compilerflag value="-D_MSVC_STL_HARDENING=1" if="isMsvc" />
+        <!-- hxcpp before 4.3.135 ignores cxx_standard, so ask MSVC directly -->
+        <compilerflag value="/std:c++20" if="isMsvc" />
         <compilerflag value="-D_GLIBCXX_ASSERTIONS=1" unless="isMsvc" />
         <compilerflag value="-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST" unless="isMsvc" />
 

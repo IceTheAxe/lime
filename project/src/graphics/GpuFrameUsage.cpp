@@ -44,7 +44,7 @@ namespace {
     void Publish(std::uint32_t sampleSession, Clock::time_point frameEnd, double ratio) {
         if (session.load(std::memory_order_acquire) != sampleSession) return;
         // Publish the frame time, session and hundredths of a percent together.
-        const auto percent = static_cast<std::uint64_t>(std::min(10000.0, ratio * 10000.0 + 0.5));
+        const auto percent = static_cast<std::uint64_t>((std::min)(10000.0, ratio * 10000.0 + 0.5));
         const auto sample = (static_cast<std::uint64_t>(Milliseconds(frameEnd)) << 32)
             | (static_cast<std::uint64_t>(sampleSession & SessionMask) << 16) | percent;
         latestSample.store(sample, std::memory_order_release);

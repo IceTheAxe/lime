@@ -64,7 +64,7 @@ static int compatDecodeAudio(value handle, unsigned char* dest, int capacity, in
     int outputSize=floating ? 4 : 2;
     int64_t position=(int64_t)val_number(val_field(handle,val_id("position")));
     int count=(int)std::min<int64_t>(frames,std::max<int64_t>(0,compatAudioTotal(handle)-position));
-    count=std::min(count,capacity/(outputSize*buffer.channels));
+    count=(std::min)(count,capacity/(outputSize*buffer.channels));
     const unsigned char* src=buffer.data->buffer->b+position*inputSize*buffer.channels;
     for (int i=0;i<count*buffer.channels;i++) {
         int16_t sample=inputSize==1 ? (int16_t)((int(src[i])-128)*256) : (int16_t)(src[i*2]|(src[i*2+1]<<8));
@@ -172,7 +172,7 @@ void lime_drlibs_flac_close(value a0) {
 DEFINE_PRIME1v(lime_drlibs_flac_close);
 
 int lime_drlibs_flac_decode(value a0, value a1, int a2, int a3, int a4) {
-    Bytes data(a1);if(a2<0||a3<0||a2>data.length)return 0;int size=std::min(a3,data.length-a2);int channels=val_is_null(a0)?0:val_int(val_field(val_field(a0,val_id("buffer")),val_id("channels")));return channels>0?compatDecodeAudio(a0,data.b+a2,size,size/(channels*(a4==4?4:2)),a4==4):0;
+    Bytes data(a1);if(a2<0||a3<0||a2>data.length)return 0;int size=(std::min)(a3,data.length-a2);int channels=val_is_null(a0)?0:val_int(val_field(val_field(a0,val_id("buffer")),val_id("channels")));return channels>0?compatDecodeAudio(a0,data.b+a2,size,size/(channels*(a4==4?4:2)),a4==4):0;
 }
 DEFINE_PRIME5(lime_drlibs_flac_decode);
 
@@ -207,7 +207,7 @@ value lime_drlibs_flac_total(value a0) {
 DEFINE_PRIME1(lime_drlibs_flac_total);
 
 int lime_drlibs_mp3_decode(value a0, value a1, int a2, int a3) {
-    Bytes data(a1);if(a2<0||a3<0||a2>data.length)return 0;int size=std::min(a3,data.length-a2);int channels=val_is_null(a0)?0:val_int(val_field(val_field(a0,val_id("buffer")),val_id("channels")));return channels>0?compatDecodeAudio(a0,data.b+a2,size,size/(channels*4),true):0;
+    Bytes data(a1);if(a2<0||a3<0||a2>data.length)return 0;int size=(std::min)(a3,data.length-a2);int channels=val_is_null(a0)?0:val_int(val_field(val_field(a0,val_id("buffer")),val_id("channels")));return channels>0?compatDecodeAudio(a0,data.b+a2,size,size/(channels*4),true):0;
 }
 DEFINE_PRIME4(lime_drlibs_mp3_decode);
 
@@ -247,7 +247,7 @@ void lime_drlibs_mp3_uninit(value a0) {
 DEFINE_PRIME1v(lime_drlibs_mp3_uninit);
 
 int lime_drlibs_wav_decode(value a0, value a1, int a2, int a3, int a4) {
-    Bytes data(a1);if(a2<0||a3<0||a2>data.length)return 0;int size=std::min(a3,data.length-a2);int channels=val_is_null(a0)?0:val_int(val_field(val_field(a0,val_id("buffer")),val_id("channels")));return channels>0?compatDecodeAudio(a0,data.b+a2,size,size/(channels*(a4==4?4:2)),a4==4):0;
+    Bytes data(a1);if(a2<0||a3<0||a2>data.length)return 0;int size=(std::min)(a3,data.length-a2);int channels=val_is_null(a0)?0:val_int(val_field(val_field(a0,val_id("buffer")),val_id("channels")));return channels>0?compatDecodeAudio(a0,data.b+a2,size,size/(channels*(a4==4?4:2)),a4==4):0;
 }
 DEFINE_PRIME5(lime_drlibs_wav_decode);
 
@@ -403,7 +403,7 @@ DEFINE_PRIME4(lime_svg_decode_sized_file);
 
 int lime_vorbis_file_decode(value a0, value a1, int a2, int a3, int a4) {
     if(val_is_null(a0)||val_is_null(a1)||a2<0||a3<=0||a4!=2)return 0;
-    Bytes bytes(a1);if(a2>bytes.length)return 0;int limit=std::min(a3,bytes.length-a2),count=0;
+    Bytes bytes(a1);if(a2>bytes.length)return 0;int limit=(std::min)(a3,bytes.length-a2),count=0;
     #ifdef LIME_VORBIS
     while(count<limit) {
         value result=lime_vorbis_file_read(a0,a1,a2+count,limit-count,false,2,true);

@@ -184,7 +184,7 @@ namespace {
 
         const auto displayPeriod = NanosPerSecond / refresh;
         const auto capPeriod = static_cast<std::int64_t>(periodMs * 1000000.0);
-        target = std::max(displayPeriod, capPeriod);
+        target = (std::max)(displayPeriod, capPeriod);
         if (!running) {
             running = java.Start(currentWorker, target);
             if (!running) {
@@ -230,7 +230,7 @@ namespace {
         const auto completed = latestWorkerCycle.load(std::memory_order_acquire);
         if (completed <= consumed) return;
         const auto earliest = completed >= History ? completed - History + 1 : 1;
-        for (auto sample = std::max(consumed + 1, earliest); running && sample <= completed; ++sample) {
+        for (auto sample = (std::max)(consumed + 1, earliest); running && sample <= completed; ++sample) {
             consumed = sample;
             const auto& frame = gameFrames[sample % History];
             if (frame.cycle != sample) continue;
@@ -244,8 +244,8 @@ namespace {
                 // after this frame's producer had finished submitting work.
                 for (const auto& previous : workerFrames) {
                     if (!previous.cycle || previous.cycle >= sample) continue;
-                    const auto start = std::max(previous.swapBegan, frame.producerEnded);
-                    const auto end = std::min(previous.swapEnded, rendered.swapBegan);
+                    const auto start = (std::max)(previous.swapBegan, frame.producerEnded);
+                    const auto end = (std::min)(previous.swapEnded, rendered.swapBegan);
                     if (end > start) priorSwapIdle += end - start;
                 }
             }

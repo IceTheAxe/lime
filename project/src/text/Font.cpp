@@ -1857,7 +1857,7 @@ int Font::GetHeight () {
 		for (FT_UInt i = 0; i < axes->num_axis; ++i) {
 			if (axes->axis[i].tag != (FT_ULong)(unsigned int)tag) continue;
 			double fixed = coordinate * 65536.0;
-			fixed = std::max((double)axes->axis[i].minimum, std::min((double)axes->axis[i].maximum, fixed));
+			fixed = (std::max)((double)axes->axis[i].minimum, (std::min)((double)axes->axis[i].maximum, fixed));
 			coordinates[i] = (FT_Fixed)fixed;
 			found = true;
 			break;

@@ -153,7 +153,7 @@ namespace lime {
 	// Objects are found by type, by the context or group of contexts whose
 	// objects they are, and by name, as each context has names of its own for
 	// the objects it doesn't share
-	std::map<GLObjectType, std::map<std::pair<int, GLuint>, void*> > glObjects;
+	std::map<GLObjectType, std::map<GLuint, void*> > glObjects;
 	std::map<void*, GLuint> glObjectIDs;
 	std::map<void*, void*> glObjectPtrs;
 	std::map<void*, int> glObjectScopes;
@@ -1167,6 +1167,22 @@ namespace lime {
 			if (glIsSync (sync)) glDeleteSync (sync);
 		}
 		#endif
+	}
+
+
+	// A delete that has to wait for the context its object belongs to. The
+	// object's own context deletes it now, so nothing is deferred here.
+	bool lime_gl_object_defer_delete (value object) {
+
+		return false;
+
+	}
+
+
+	HL_PRIM bool HL_NAME(hl_gl_object_defer_delete) (void* object) {
+
+		return false;
+
 	}
 
 
@@ -2612,7 +2628,7 @@ namespace lime {
 			return OpenGLBindings::renderThread->RunCommandAndWait<int> (__func__, [] () {
 				GLuint id = 0;
 				glGenFramebuffers (1, &id);
-				return id;
+				return (int)id;
 			});
 		} else {
 			GLuint id = 0;
@@ -2629,7 +2645,7 @@ namespace lime {
 			return OpenGLBindings::renderThread->RunCommandAndWait<int> (__func__, [] () {
 				GLuint id = 0;
 				glGenFramebuffers (1, &id);
-				return id;
+				return (int)id;
 			});
 		} else {
 			GLuint id = 0;
@@ -2677,7 +2693,7 @@ namespace lime {
 				if (LIME_GL_MISSING (glGenQueries)) return 0;
 				glGenQueries (1, &id);
 				#endif
-				return id;
+				return (int)id;
 			});
 		} else {
 			GLuint id = 0;
@@ -2700,7 +2716,7 @@ namespace lime {
 				if (LIME_GL_MISSING (glGenQueries)) return 0;
 				glGenQueries (1, &id);
 				#endif
-				return id;
+				return (int)id;
 			});
 		} else {
 			GLuint id = 0;
@@ -2720,7 +2736,7 @@ namespace lime {
 			return OpenGLBindings::renderThread->RunCommandAndWait<int> (__func__, [] () {
 				GLuint id = 0;
 				glGenRenderbuffers (1, &id);
-				return id;
+				return (int)id;
 			});
 		} else {
 			GLuint id = 0;
@@ -2737,7 +2753,7 @@ namespace lime {
 			return OpenGLBindings::renderThread->RunCommandAndWait<int> (__func__, [] () {
 				GLuint id = 0;
 				glGenRenderbuffers (1, &id);
-				return id;
+				return (int)id;
 			});
 		} else {
 			GLuint id = 0;
@@ -2758,7 +2774,7 @@ namespace lime {
 					glGenSamplers (1, &id);
 				}
 				#endif
-				return id;
+				return (int)id;
 			});
 		} else {
 			GLuint id = 0;
@@ -2783,7 +2799,7 @@ namespace lime {
 					glGenSamplers (1, &id);
 				}
 				#endif
-				return id;
+				return (int)id;
 			});
 		} else {
 			GLuint id = 0;
@@ -2864,7 +2880,7 @@ namespace lime {
 				if (LIME_GL_MISSING (glGenTransformFeedbacks)) return 0;
 				glGenTransformFeedbacks (1, &id);
 				#endif
-				return id;
+				return (int)id;
 			});
 		} else {
 			GLuint id = 0;
@@ -2887,7 +2903,7 @@ namespace lime {
 				if (LIME_GL_MISSING (glGenTransformFeedbacks)) return 0;
 				glGenTransformFeedbacks (1, &id);
 				#endif
-				return id;
+				return (int)id;
 			});
 		} else {
 			GLuint id = 0;
@@ -2917,7 +2933,7 @@ namespace lime {
 					glGenVertexArrays (1, &id);
 				}
 				#endif
-				return id;
+				return (int)id;
 			});
 		} else {
 			GLuint id = 0;
@@ -2954,7 +2970,7 @@ namespace lime {
 					glGenVertexArrays (1, &id);
 				}
 				#endif
-				return id;
+				return (int)id;
 			});
 		} else {
 			GLuint id = 0;
@@ -7108,9 +7124,6 @@ namespace lime {
 		if (handle) val_gc (handle, 0);
 	}
 
-		// Outside the lock, as the collector keeps its finalizers under a lock of its own
-		if (handle) val_gc (handle, 0);
-
 	HL_PRIM void HL_NAME(hl_gl_object_deregister) (void* object) {
 		auto* handle = static_cast<HL_CFFIPointer*> (DeregisterGLObject (object));
 		if (handle) handle->finalizer = nullptr;
@@ -8002,14 +8015,12 @@ namespace lime {
 						glTexImage3D (target, level, internalformat, width, height, depth, border, format, type, nullptr);
 					});
 				} else {
-					OpenGLBindings::renderThread->RunCommandAndWait<void>([=] () {
+					OpenGLBindings::renderThread->RunCommandAndWait<void>(__func__, [=] () {
 						glTexImage3D (target, level, internalformat, width, height, depth, border, format, type, (void*)DataPointerToAddress (data));
 					});
 				}
 			} else {
-				OpenGLBindings::renderThread->RunCommandAndWait<void>(__func__, [=] () {
-					glTexImage3D (target, level, internalformat, width, height, depth, border, format, type, (void*)DataPointerToAddress (data));
-				});
+				glTexImage3D (target, level, internalformat, width, height, depth, border, format, type, (void*)DataPointerToAddress (data));
 			}
 		} else {
 			glTexImage3D (target, level, internalformat, width, height, depth, border, format, type, (void*)DataPointerToAddress (data));
@@ -8029,7 +8040,7 @@ namespace lime {
 						glTexImage3D (target, level, internalformat, width, height, depth, border, format, type, nullptr);
 					});
 				} else {
-					OpenGLBindings::renderThread->RunCommandAndWait<void>([=] () {
+					OpenGLBindings::renderThread->RunCommandAndWait<void>(__func__, [=] () {
 						glTexImage3D (target, level, internalformat, width, height, depth, border, format, type, (void*)DataPointerToAddress (data));
 					});
 				}

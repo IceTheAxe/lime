@@ -1,5 +1,6 @@
 #include <system/CFFI.h>
 #include <system/CFFIPointer.h>
+#include <system/System.h>
 #include <utils/Bytes.h>
 #include <utils/DataPointer.h>
 #include "OpenGL.h"
@@ -153,16 +154,99 @@ namespace lime {
 	// Objects are found by type, by the context or group of contexts whose
 	// objects they are, and by name, as each context has names of its own for
 	// the objects it doesn't share
-	std::map<GLObjectType, std::map<GLuint, void*> > glObjects;
+	std::map<GLObjectType, std::map<std::pair<int, GLuint>, void*> > glObjects;
 	std::map<void*, GLuint> glObjectIDs;
 	std::map<void*, void*> glObjectPtrs;
 	std::map<void*, int> glObjectScopes;
 	std::map<void*, GLObjectType> glObjectTypes;
 
-	std::vector<std::pair<GLObjectType, GLuint>> gc_gl_ids;
-	std::vector<void*> gc_gl_ptr;
+	struct GCGLObject {
+		GLObjectType type;
+		GLuint id;
+		void* ptr;
+		int scope;
+	};
+
+	std::vector<GCGLObject> gc_gl_queue;
 	std::mutex gc_gl_mutex;
 	std::atomic<bool> gc_gl_pending {false};
+
+	static void* gl_current_context () {
+		#ifdef LIME_SDL
+		return SDL_GL_GetCurrentContext ();
+		#else
+		return NULL;
+		#endif
+	}
+
+	// Framebuffers, vertex arrays, transform feedbacks and queries belong to
+	// the context that made them. Other objects belong to its share group.
+	static bool gl_type_is_per_context (GLObjectType type) {
+		switch (type) {
+			case TYPE_FRAMEBUFFER:
+			case TYPE_QUERY:
+			case TYPE_TRANSFORM_FEEDBACK:
+			case TYPE_VERTEX_ARRAY_OBJECT:
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	static int gl_current_scope (GLObjectType type) {
+		void* context = gl_current_context ();
+		return gl_type_is_per_context (type) ? OpenGLShareGroups::GetContextId (context) : OpenGLShareGroups::Get (context);
+	}
+
+	static bool gl_scope_exists (GLObjectType type, int scope) {
+		return gl_type_is_per_context (type) ? OpenGLShareGroups::ContextExists (scope) : OpenGLShareGroups::Exists (scope);
+	}
+
+	static std::unique_lock<std::mutex> lock_gl_objects () {
+		std::unique_lock<std::mutex> lock (gc_gl_mutex, std::defer_lock);
+		if (!lock.try_lock ()) {
+			System::GCEnterBlocking ();
+			lock.lock ();
+			System::GCExitBlocking ();
+		}
+		return lock;
+	}
+
+	// Called with the object lock held. The name entry is removed only if it
+	// still points to this object.
+	static void gl_forget_object (void* object) {
+		auto type = glObjectTypes.find (object);
+		auto id = glObjectIDs.find (object);
+		auto scope = glObjectScopes.find (object);
+		if (type != glObjectTypes.end () && id != glObjectIDs.end ()) {
+			auto& objects = glObjects[type->second];
+			auto entry = objects.find (std::make_pair (scope != glObjectScopes.end () ? scope->second : 0, id->second));
+			if (entry != objects.end () && entry->second == object) objects.erase (entry);
+		}
+		if (type != glObjectTypes.end ()) glObjectTypes.erase (type);
+		if (id != glObjectIDs.end ()) glObjectIDs.erase (id);
+		if (scope != glObjectScopes.end ()) glObjectScopes.erase (scope);
+	}
+
+	// Called with the object lock held
+	static void gc_gl_queue_object (void* object) {
+		auto type = glObjectTypes.find (object);
+		if (type == glObjectTypes.end ()) return;
+
+		GCGLObject collected;
+		collected.type = type->second;
+		auto id = glObjectIDs.find (object);
+		collected.id = id != glObjectIDs.end () ? id->second : 0;
+		auto pointer = glObjectPtrs.find (object);
+		collected.ptr = collected.type == TYPE_SYNC && pointer != glObjectPtrs.end () ? pointer->second : nullptr;
+		auto scope = glObjectScopes.find (object);
+		collected.scope = scope != glObjectScopes.end () ? scope->second : 0;
+		gc_gl_queue.push_back (collected);
+		gc_gl_pending.store (true, std::memory_order_release);
+
+		gl_forget_object (object);
+		glObjectPtrs.erase (object);
+	}
 
 	namespace {
 		enum class ContextRouting { Direct, Worker, Unavailable };
@@ -975,24 +1059,9 @@ namespace lime {
 			delete ShaderParamsTicketFromValue (ticket);
 		}
 
-		bool RemoveGLObjectID (void* object, GLObjectType type, GLuint id) {
-			glObjectIDs.erase (object);
-			auto& objects = glObjects[type];
-			auto entry = objects.find (id);
-			if (entry == objects.end () || entry->second != object) return false;
-			objects.erase (entry);
-			return true;
-		}
-
 		void* DeregisterGLObject (void* object) {
-			std::lock_guard<std::mutex> lock (gc_gl_mutex);
-			auto type = glObjectTypes.find (object);
-			auto id = glObjectIDs.find (object);
-			if (type != glObjectTypes.end () && id != glObjectIDs.end ()) {
-				RemoveGLObjectID (object, type->second, id->second);
-			}
-			glObjectTypes.erase (object);
-
+			auto lock = lock_gl_objects ();
+			gl_forget_object (object);
 			auto pointer = glObjectPtrs.find (object);
 			if (pointer == glObjectPtrs.end ()) return nullptr;
 			void* handle = pointer->second;
@@ -1001,17 +1070,19 @@ namespace lime {
 		}
 
 		void* FindGLObject (GLObjectType type, GLuint id) {
-			std::lock_guard<std::mutex> lock (gc_gl_mutex);
+			auto lock = lock_gl_objects ();
 			auto& objects = glObjects[type];
-			auto entry = objects.find (id);
+			auto entry = objects.find (std::make_pair (gl_current_scope (type), id));
 			return entry == objects.end () ? nullptr : entry->second;
 		}
 
 		void RegisterGLObject (void* object, GLObjectType type, GLuint id, void* handle) {
-			std::lock_guard<std::mutex> lock (gc_gl_mutex);
-			glObjects[type][id] = object;
+			auto lock = lock_gl_objects ();
+			int scope = gl_current_scope (type);
+			glObjects[type][std::make_pair (scope, id)] = object;
 			glObjectIDs[object] = id;
 			glObjectPtrs[object] = handle;
+			glObjectScopes[object] = scope;
 			glObjectTypes[object] = type;
 		}
 	}
@@ -1083,28 +1154,8 @@ namespace lime {
 
 
 	void gc_gl_object (value object) {
-		std::lock_guard<std::mutex> lock (gc_gl_mutex);
-		auto type = glObjectTypes.find (object);
-		if (type == glObjectTypes.end ()) return;
-
-		if (type->second == TYPE_SYNC) {
-			auto pointer = glObjectPtrs.find (object);
-			if (pointer != glObjectPtrs.end ()) {
-				gc_gl_ptr.push_back (pointer->second);
-				gc_gl_pending.store (true, std::memory_order_release);
-			}
-		} else {
-			auto id = glObjectIDs.find (object);
-			if (id != glObjectIDs.end ()) {
-				const GLuint resourceID = id->second;
-				if (RemoveGLObjectID (object, type->second, resourceID)) {
-					gc_gl_ids.emplace_back (type->second, resourceID);
-					gc_gl_pending.store (true, std::memory_order_release);
-				}
-			}
-		}
-		glObjectPtrs.erase (object);
-		glObjectTypes.erase (type);
+		auto lock = lock_gl_objects ();
+		gc_gl_queue_object (object);
 	}
 
 
@@ -1151,37 +1202,67 @@ namespace lime {
 	void gc_gl_run () {
 		if (!gc_gl_pending.load (std::memory_order_acquire)) return;
 
-		std::vector<std::pair<GLObjectType, GLuint>> pendingIDs;
-		std::vector<void*> pendingPointers;
+		std::vector<GCGLObject> pending;
 		{
-			std::lock_guard<std::mutex> lock (gc_gl_mutex);
-			pendingIDs.swap (gc_gl_ids);
-			pendingPointers.swap (gc_gl_ptr);
+			auto lock = lock_gl_objects ();
+			pending.swap (gc_gl_queue);
 			gc_gl_pending.store (false, std::memory_order_release);
 		}
 
-		for (const auto& resource : pendingIDs) DeleteGLObject (resource.first, resource.second);
-		#ifdef LIME_GLES3_API
-		for (auto* pointer : pendingPointers) {
-			auto sync = static_cast<GLsync> (pointer);
-			if (glIsSync (sync)) glDeleteSync (sync);
+		void* context = gl_current_context ();
+		int group = OpenGLShareGroups::Get (context);
+		int contextId = OpenGLShareGroups::GetContextId (context);
+		std::vector<GCGLObject> kept;
+
+		for (const auto& item : pending) {
+			int scope = gl_type_is_per_context (item.type) ? contextId : group;
+			if (item.scope != scope) {
+				if (gl_scope_exists (item.type, item.scope)) kept.push_back (item);
+				continue;
+			}
+			if (item.type == TYPE_SYNC) {
+				#ifdef LIME_GLES3_API
+				auto sync = static_cast<GLsync> (item.ptr);
+				if (glIsSync && glDeleteSync && glIsSync (sync)) glDeleteSync (sync);
+				#endif
+			} else {
+				DeleteGLObject (item.type, item.id);
+			}
 		}
-		#endif
+
+		if (!kept.empty ()) {
+			auto lock = lock_gl_objects ();
+			gc_gl_queue.insert (gc_gl_queue.end (), kept.begin (), kept.end ());
+			gc_gl_pending.store (true, std::memory_order_release);
+		}
 	}
 
 
-	// A delete that has to wait for the context its object belongs to. The
-	// object's own context deletes it now, so nothing is deferred here.
+	// Defers an explicit delete made outside the context that owns a
+	// per-context object, so it cannot delete another object of that name.
+	static bool gl_object_defer_delete (void* object) {
+		auto lock = lock_gl_objects ();
+		auto type = glObjectTypes.find (object);
+		if (type == glObjectTypes.end () || !gl_type_is_per_context (type->second)) return false;
+
+		auto scope = glObjectScopes.find (object);
+		int objectScope = scope != glObjectScopes.end () ? scope->second : 0;
+		if (objectScope == gl_current_scope (type->second)) return false;
+
+		gc_gl_queue_object (object);
+		return true;
+	}
+
 	bool lime_gl_object_defer_delete (value object) {
 
-		return false;
+		return gl_object_defer_delete (object);
 
 	}
 
 
 	HL_PRIM bool HL_NAME(hl_gl_object_defer_delete) (void* object) {
 
-		return false;
+		return gl_object_defer_delete (object);
 
 	}
 
@@ -3845,8 +3926,9 @@ namespace lime {
 
 	#ifdef LIME_GLES3_API
 	static void RegisterSync (void* handle, GLsync sync) {
-		std::lock_guard<std::mutex> lock (gc_gl_mutex);
+		auto lock = lock_gl_objects ();
 		glObjectPtrs[handle] = sync;
+		glObjectScopes[handle] = gl_current_scope (TYPE_SYNC);
 		glObjectTypes[handle] = TYPE_SYNC;
 	}
 

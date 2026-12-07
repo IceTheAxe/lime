@@ -8,6 +8,9 @@
 #include "SDLSensor.h"
 #include "SDLTrayIcon.h"
 #include "../../graphics/opengl/OpenGLBindings.h"
+#include <graphics/FrameTimeline.h>
+#include <graphics/GpuFrameUsage.h>
+#include <graphics/AndroidPerformanceHints.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -60,6 +63,49 @@ static HANDLE CreateHighResolutionTimer ()
 
 namespace lime
 {
+
+	static void BeginTimelinePhase()
+	{
+		if (!FrameTimeline::CurrentWork() || !OpenGLBindings::isMultiThreaded) return;
+		if (auto* thread = OpenGLBindings::renderThread) thread->BeginTimelinePhase();
+	}
+
+	static void BeginTrackedRender(double periodMs)
+	{
+		const bool threaded = OpenGLBindings::isMultiThreaded && OpenGLBindings::renderThread
+			&& OpenGLBindings::renderThread->IsRunning();
+		AndroidPerformanceHints::BeginRender(periodMs, threaded);
+		FrameTimeline::BeginRender();
+		BeginTimelinePhase();
+		if (!OpenGLBindings::isMultiThreaded)
+			FrameTimeline::BeginGpu(FrameTimeline::CurrentRender());
+		if (GpuFrameUsage::IsEnabled())
+		{
+			static bool previousOwnerWasWorker = threaded;
+			// A query started on one thread and ended on the other is invalid.
+			if (previousOwnerWasWorker != threaded)
+			{
+				GpuFrameUsage::Invalidate();
+				previousOwnerWasWorker = threaded;
+			}
+			if (threaded)
+				OpenGLBindings::renderThread->PushCommand([]() { GpuFrameUsage::BeginFrame(); });
+			else
+				GpuFrameUsage::BeginFrame();
+		}
+	}
+
+	static void EndTrackedRender()
+	{
+		FrameTimeline::EndRender();
+		AndroidPerformanceHints::EndRender();
+	}
+
+	static void TraceFrameSetting(const char* name, std::uint64_t value)
+	{
+		const auto now = FrameTimeline::Now();
+		if (now) FrameTimeline::Write({name, 0, now, now, value});
+	}
 
 	AutoGCRoot *Application::callback = 0;
 	SDLApplication *SDLApplication::currentApplication = 0;
@@ -1066,6 +1112,10 @@ namespace lime
 			currentUpdate = GetCurrentTimeMs();
 			MakeFrameDue(currentUpdate);
 		}
+
+		TraceFrameSetting("update_period_ns", static_cast<std::uint64_t>(framePeriod * 1000000.0 + 0.5));
+		TraceFrameSetting("render_period_ns", static_cast<std::uint64_t>(renderFramePeriod * 1000000.0 + 0.5));
+		TraceFrameSetting("split_render", lockRender ? 1u : 0u);
 	}
 
 	void SDLApplication::CalibrateSleepGuard(bool force)
@@ -1210,13 +1260,25 @@ namespace lime
 
 		AdvanceNextUpdate();
 
-		ApplicationEvent::Dispatch(&applicationEvent);
+		AndroidPerformanceHints::BeginUpdate();
+		FrameTimeline::BeginUpdate();
+		BeginTimelinePhase();
+		const auto update = FrameTimeline::CurrentUpdate();
+		{
+			FrameTimeline::Span duration("update", update);
+			ApplicationEvent::Dispatch(&applicationEvent);
+		}
 
 		// NF port: logic-tick notification after every update dispatch. openfl
 		// broadcasts it as Event.ENTER_UPDATE; consumers handle multiple
 		// dispatches per rendered frame.
 		renderEvent.type = RENDER_UPDATE;
-		RenderEvent::Dispatch(&renderEvent);
+		{
+			FrameTimeline::Span duration("render_update", update);
+			RenderEvent::Dispatch(&renderEvent);
+		}
+		FrameTimeline::EndUpdate();
+		AndroidPerformanceHints::EndUpdate();
 
 		// The update may have seen the application go to the background, which a watch takes as SDL sends it
 		if (renderFrame && !InBackground())
@@ -1240,7 +1302,9 @@ namespace lime
 				Uint64 swapTicks = s_swapTicks;
 				double renderStart = swapPaced ? GetCurrentTimeMs() : 0.0;
 				renderEvent.type = RENDER; // RENDER_UPDATE was dispatched above; restore
+				BeginTrackedRender(framePeriod);
 				RenderEvent::Dispatch(&renderEvent);
+				EndTrackedRender();
 
 				if (swapPaced)
 				{
@@ -1261,8 +1325,11 @@ namespace lime
 						DispatchIdle(swapMs * 0.5);
 				}
 			}
-			// With the worker saturated, the inline render is dropped like the
-			// old fork did: a queued frame already holds the freshest state.
+			else
+			{
+				// A queued frame already holds the freshest state.
+				FrameTimeline::RenderBlocked(RenderThread::activePendingFrames.load(std::memory_order_acquire));
+			}
 		}
 	}
 
@@ -1276,12 +1343,15 @@ namespace lime
 			&& OpenGLBindings::renderThread->IsRunning()
 			&& RenderThread::activePendingFrames >= RenderThread::MaxPendingFrames)
 		{
+			FrameTimeline::RenderBlocked(RenderThread::activePendingFrames.load(std::memory_order_acquire));
 			nextRenderUpdate = now + renderFramePeriod;
 			return;
 		}
 
 		renderEvent.type = RENDER;
+		BeginTrackedRender(renderFramePeriod);
 		RenderEvent::Dispatch(&renderEvent);
+		EndTrackedRender();
 
 		// Split mode is never swap-paced (ApplyMainLoopSettings), so the render
 		// tick only advances its own deadline. Catch-up advance so a stalled loop
@@ -1947,6 +2017,7 @@ namespace lime
 
 		case SDL_APP_WILLENTERBACKGROUND:
 
+			AndroidPerformanceHints::SetForeground(false);
 			SDL_AtomicSet(&s_inBackground, 1);
 
 			// NF port: hand the GL context back to SDL before the system can
@@ -1962,6 +2033,7 @@ namespace lime
 
 		case SDL_APP_DIDENTERFOREGROUND:
 
+			AndroidPerformanceHints::SetForeground(true);
 			// NF port: take back the context SDL restored (if any) and resume
 			// the worker before frames start again.
 			SDLWindow::ResumeRendering();
@@ -2924,6 +2996,27 @@ namespace lime
 	void SDLApplication::ProcessWindowEvent(SDL_Event *event, bool currentSize)
 	{
 
+		const auto timelineNow = FrameTimeline::Now();
+		if (timelineNow)
+		{
+			const SDL_WindowEvent& window = event->window;
+			auto* nativeWindow = SDL_GetWindowFromID(window.windowID);
+			switch (window.event)
+			{
+			case SDL_WINDOWEVENT_FOCUS_GAINED:
+			case SDL_WINDOWEVENT_FOCUS_LOST:
+				FrameTimeline::Write({"window_focus", 0, timelineNow, timelineNow,
+					window.event == SDL_WINDOWEVENT_FOCUS_GAINED ? 1u : 0u,
+					nativeWindow ? SDL_GetWindowFlags(nativeWindow) : 0u});
+				break;
+			case SDL_WINDOWEVENT_SIZE_CHANGED:
+				FrameTimeline::WindowGeometry(nativeWindow);
+				break;
+			default:
+				break;
+			}
+		}
+
 		if (WindowEvent::callback)
 		{
 
@@ -3031,6 +3124,9 @@ namespace lime
 		// Not under a stream being refilled on another thread
 		SDLSound::Quit ();
 #endif
+
+		AndroidPerformanceHints::SetForeground(false);
+		FrameTimeline::Flush();
 
 		SDL_QuitSubSystem(initFlags);
 

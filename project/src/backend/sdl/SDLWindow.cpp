@@ -8,7 +8,13 @@
 #include "../../graphics/opengl/OpenGLShareGroups.h"
 #include <utils/DataPointer.h>
 #include <string.h>
+#include <cstdio>
+#include <cstring>
 #include <vector>
+#include <graphics/FrameTimeline.h>
+#include <graphics/FrameDriverTrace.h>
+#include <graphics/GpuFrameUsage.h>
+#include <graphics/AndroidPerformanceHints.h>
 
 #ifdef LIME_VULKAN
 #include <graphics/vulkan/VKRenderer.h>
@@ -55,6 +61,190 @@ namespace lime {
 	// Set once ANGLE could not give OpenGL ES 3.0, so later windows ask for 2.0
 	static bool angleES2Only = false;
 	#endif
+
+	static constexpr int ContextHandoffTimeoutMS = 450;
+	static constexpr int ContextStartupTimeoutMS = 5000;
+	static constexpr Uint64 ContextRecoveryIntervalMS = 100;
+
+	std::vector<SDLWindow*> SDLWindow::windows;
+
+	bool SDLWindow::SetGLContext(SDL_GLContext restoredContext) {
+		if (renderThread.IsRunning() && !renderThread.SetContext(restoredContext)) return false;
+		if (context != restoredContext) GpuFrameUsage::ContextChanged();
+		context = restoredContext;
+		return true;
+	}
+
+	bool SDLWindow::MakeGLContextCurrent() {
+		if (!context || !sdlWindow) return false;
+		if (SDL_GL_GetCurrentWindow() == sdlWindow && SDL_GL_GetCurrentContext() == context) return true;
+		if (renderThread.IsRunning()) return renderThread.MakeCurrent();
+		return SDL_GL_MakeCurrent(sdlWindow, context) == 0;
+	}
+
+	bool SDLWindow::ReleaseWorkerContext() {
+		return !renderThread.IsRunning() || renderThread.CanAcquireContext()
+			|| renderThread.PauseAndReleaseContext(ContextHandoffTimeoutMS);
+	}
+
+	void SDLWindow::SetContextRouting(bool directContextUsable, bool transferring) {
+		if (OpenGLBindings::renderThread == &renderThread) {
+			OpenGLBindings::SetContextRouting(directContextUsable, transferring);
+		}
+	}
+
+	void SDLWindow::PauseRendering() {
+		GpuFrameUsage::Invalidate();
+		// SDL saves the context on its event thread before Java destroys the surface.
+		for (auto window : windows) {
+			if (!window->sdlWindow || !window->context) continue;
+			const bool taken = window->ReleaseWorkerContext() && window->MakeGLContextCurrent();
+			window->SetContextRouting(taken, true);
+			if (!taken) {
+				printf("SDLWindow::PauseRendering: Failed to return the GL context to SDL\n");
+			}
+		}
+	}
+
+	void SDLWindow::ResumeRendering() {
+		SDL_Window* currentWindow = SDL_GL_GetCurrentWindow();
+		SDL_GLContext currentContext = SDL_GL_GetCurrentContext();
+		for (auto window : windows) {
+			if (!window->sdlWindow || !window->context) continue;
+			const bool isRestoredWindow = !currentWindow || currentWindow == window->sdlWindow;
+			window->ResumeGLContext(isRestoredWindow ? currentContext : nullptr);
+		}
+	}
+
+	void SDLWindow::ResumeGLContext(SDL_GLContext restoredContext) {
+		if (!ReleaseWorkerContext() || (restoredContext && restoredContext != context && !SetGLContext(restoredContext))) {
+			SetContextRouting(false, true);
+			printf("SDLWindow::ResumeRendering: Failed to adopt the restored GL context\n");
+			return;
+		}
+
+		if (!OpenGLBindings::WantsMultiThreaded() || !renderThread.IsRunning()) {
+			const bool direct = MakeGLContextCurrent();
+			if (direct) SetVSyncMode(renderThread.ConfiguredSwapInterval());
+			SetContextRouting(direct, !direct);
+			return;
+		}
+
+		if (SDL_GL_GetCurrentWindow() == sdlWindow && SDL_GL_MakeCurrent(sdlWindow, nullptr) < 0) {
+			const bool direct = MakeGLContextCurrent();
+			SetContextRouting(direct, !direct);
+			printf("SDLWindow::ResumeRendering: Failed to release SDL's GL context: %s\n", SDL_GetError());
+			return;
+		}
+
+		if (renderThread.ResumeAndAcquireContext(ContextHandoffTimeoutMS)) {
+			SetContextRouting(false, false);
+			return;
+		}
+
+		const bool direct = MakeGLContextCurrent();
+		SetContextRouting(direct, !direct);
+		printf("SDLWindow::ResumeRendering: Failed to give the GL context to the render thread\n");
+	}
+
+	void SDLWindow::RetryContextRecovery() {
+		if (OpenGLBindings::CanRender()) return;
+
+		for (auto window : windows) {
+			if (&window->renderThread == OpenGLBindings::renderThread && window->sdlWindow && window->context) {
+				window->TryRecoverGLContext();
+				return;
+			}
+		}
+	}
+
+	void SDLWindow::TryRecoverGLContext() {
+		const Uint64 now = SDL_GetTicks64();
+		if (now < nextContextRecoveryMS) return;
+		nextContextRecoveryMS = now + ContextRecoveryIntervalMS;
+
+		if (renderThread.IsRunning() && !renderThread.CanAcquireContext()) {
+			renderThread.RequestContextRelease();
+			return;
+		}
+
+		if (SDL_GL_GetCurrentWindow() == sdlWindow) {
+			const auto restoredContext = SDL_GL_GetCurrentContext();
+			if (restoredContext && restoredContext != context && !SetGLContext(restoredContext)) return;
+		}
+
+		if (!MakeGLContextCurrent()) return;
+		SetVSyncMode(renderThread.ConfiguredSwapInterval());
+		SetContextRouting(true, false);
+	}
+
+	void SDLWindow::OnRenderDeviceReset() {
+		GpuFrameUsage::Invalidate();
+		SDL_Window* currentWindow = SDL_GL_GetCurrentWindow();
+		SDL_GLContext currentContext = SDL_GL_GetCurrentContext();
+		if (!currentWindow || !currentContext) return;
+
+		for (auto window : windows) {
+			if (window->sdlWindow == currentWindow && window->context != currentContext) {
+				window->ResumeGLContext(currentContext);
+				return;
+			}
+		}
+	}
+
+	void SDLWindow::StopRendering() {
+		for (auto window : windows) {
+			window->Close();
+		}
+	}
+
+	bool SDLWindow::InitializeOpenGL() {
+		if (!OpenGLBindings::Init()) return false;
+
+		#ifndef LIME_GLES
+		GLint majorVersion = 0;
+		glGetIntegerv(GL_MAJOR_VERSION, &majorVersion);
+		if (majorVersion < 2) {
+			const char* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+			float versionNumber = 0.0f;
+			if (!version || (!std::strstr(version, "OpenGL ES")
+				&& (std::sscanf(version, "%f", &versionNumber) != 1 || versionNumber < 2.0f))) {
+				return false;
+			}
+		}
+		#elif defined(IPHONE) || defined(APPLETV)
+		glGetIntegerv(GL_FRAMEBUFFER_BINDING, &OpenGLBindings::defaultFramebuffer);
+		glGetIntegerv(GL_RENDERBUFFER_BINDING, &OpenGLBindings::defaultRenderbuffer);
+		#endif
+
+		const int interval = (flags & WINDOW_FLAG_VSYNC) ? 1 : 0;
+		renderThread.SetCurrentSwapInterval(interval);
+		OpenGLBindings::BindRenderThread(&renderThread);
+
+		if (SDL_GL_MakeCurrent(sdlWindow, nullptr) < 0) {
+			const bool direct = MakeGLContextCurrent();
+			SetContextRouting(direct, !direct);
+			return direct;
+		}
+
+		renderThread.Start(sdlWindow, context, interval);
+		if (renderThread.WaitForContext(true, ContextStartupTimeoutMS)) {
+			if (OpenGLBindings::WantsMultiThreaded()) {
+				SetContextRouting(false, false);
+				return true;
+			}
+			if (ReleaseWorkerContext() && MakeGLContextCurrent()) {
+				SetContextRouting(true, false);
+				return true;
+			}
+		}
+
+		printf("SDLWindow::InitializeOpenGL: Failed to initialize render thread ownership\n");
+		renderThread.Stop();
+		const bool direct = MakeGLContextCurrent();
+		SetContextRouting(direct, !direct);
+		return direct;
+	}
 
 	#if defined (HX_ANDROID)
 	// Android gives OpenGL ES 3.0 where the GPU has it, and 2.0 on older GPUs, or where the application was built
@@ -1544,17 +1734,6 @@ namespace lime {
 	}
 
 
-	// NF port: window registry for the render-thread pause/resume paths
-	std::vector<SDLWindow*> SDLWindow::windows;
-
-	void SDLWindow::SetGLContext (SDL_GLContext context) {
-
-		this->context = context;
-		renderThread.SetContext (context);
-
-	}
-	
-	
 	void SDLWindow::NoteVulkanPresent (bool paced) {
 
 		if (!useVulkan) return;
@@ -1564,37 +1743,6 @@ namespace lime {
 	}
 
 
-	void SDLWindow::PauseRendering () {
-
-		for (auto window : windows) {
-			if (window->renderThread.IsRunning ()) {
-				window->renderThread.Pause ();
-			}
-		}
-
-		// Android destroys the EGLSurface on its Java UI thread and waits for
-		// SDL's event thread to release the GL context first. With Lime's GL
-		// worker enabled, SDL does not own that context until we explicitly
-		// hand it back here.
-		for (auto window : windows) {
-			if (!window->renderThread.IsRunning ()) continue;
-
-			// Pausing is not latency critical, so wait generously instead of
-			// giving up early and racing the worker with two users of one
-			// context.
-			if (!window->renderThread.WaitForContext (false, 5000)) {
-				printf ("SDLWindow::PauseRendering: Timed out waiting for the render thread to release its GL context\n");
-				continue;
-			}
-
-			if (window->sdlWindow && window->context
-				&& SDL_GL_MakeCurrent (window->sdlWindow, window->context) < 0) {
-				printf ("SDLWindow::PauseRendering: Failed to return GL context to SDL: %s\n", SDL_GetError ());
-			}
-		}
-	}
-	
-	
 	void SDLWindow::EnterVulkanSwap () {
 
 		if (useVulkan) SDLApplication::EnterSwapBlocking ();
@@ -1602,85 +1750,45 @@ namespace lime {
 	}
 
 
-	void SDLWindow::ResumeRendering () {
-
-		// SDL may have recreated both the EGLSurface and EGLContext while the
-		// app was in the background. Capture the context it restored on this
-		// thread before transferring ownership back to Lime's GL worker.
-		SDL_Window* currentWindow = SDL_GL_GetCurrentWindow ();
-		SDL_GLContext currentContext = SDL_GL_GetCurrentContext ();
-		bool contextTransferred = false;
-
-		for (auto window : windows) {
-			if (!window->renderThread.IsRunning ()) continue;
-
-			if (currentContext && (!currentWindow || window->sdlWindow == currentWindow)) {
-				window->SetGLContext (currentContext);
-				contextTransferred = true;
-			}
-		}
-
-		// SetMultiThreaded(false) pauses the worker but deliberately leaves it
-		// running. In direct mode SDL restored the context on this (application)
-		// thread, so keep it here instead of handing it back to the paused worker.
-		if (!OpenGLBindings::isMultiThreaded) {
-			return;
-		}
-
-		if (contextTransferred) {
-			SDL_Window* releaseWindow = currentWindow;
-			if (!releaseWindow) {
-				for (auto window : windows) {
-					if (window->renderThread.IsRunning ()) {
-						releaseWindow = window->sdlWindow;
-						break;
-					}
-				}
-			}
-
-			if (releaseWindow && SDL_GL_MakeCurrent (releaseWindow, NULL) < 0) {
-				printf ("SDLWindow::ResumeRendering: Failed to release SDL's restored GL context: %s\n", SDL_GetError ());
-			}
-		}
-
-		for (auto window : windows) {
-			if (window->renderThread.IsRunning ()) {
-				window->renderThread.Resume ();
-			}
-		}
-
-		for (auto window : windows) {
-			if (window->renderThread.IsRunning ()
-				&& !window->renderThread.WaitForContext (true, 2000)) {
-				printf ("SDLWindow::ResumeRendering: Timed out waiting for the render thread to acquire its GL context\n");
-			}
-		}
-
-	}
-
-
-	void SDLWindow::OnRenderDeviceReset () {
-
-		SDL_Window* currentWindow = SDL_GL_GetCurrentWindow ();
-		SDL_GLContext currentContext = SDL_GL_GetCurrentContext ();
-
-		if (!currentContext) return;
-
-		for (auto window : windows) {
-			if (!currentWindow || window->sdlWindow == currentWindow) {
-				window->SetGLContext (currentContext);
-				if (OpenGLBindings::isMultiThreaded) {
-					window->renderThread.RebindContext ();
-				}
-			}
-		}
-	}
-	
-	
 	void SDLWindow::ExitVulkanSwap () {
 
 		if (useVulkan) SDLApplication::ExitSwapBlocking ();
 
+	}
+
+
+	static void SwapGLWindow(SDL_Window* window, const RenderThread& thread, std::uint64_t frame) {
+		const auto prepareStarted = frame && FrameTimeline::DriverTraceEnabled() ? FrameTimeline::Now() : 0;
+		GpuFrameUsage::BeforeSwap(window);
+		if (frame) {
+			FrameTimeline::EndGpu(frame);
+			static thread_local SDL_GLContext reportedContext = nullptr;
+			static thread_local SDL_Window* reportedWindow = nullptr;
+			static thread_local std::uint64_t reportedRevision = 0;
+			SDL_GLContext context = SDL_GL_GetCurrentContext();
+			const auto revision = thread.SwapIntervalRevision();
+			const bool contextChanged = context != reportedContext || window != reportedWindow;
+			if (context && (contextChanged || revision != reportedRevision)) {
+				reportedContext = context;
+				reportedWindow = window;
+				reportedRevision = revision;
+				if (contextChanged) FrameTimeline::WindowGeometry(window, frame);
+				const int interval = SDL_GL_GetSwapInterval();
+				const auto now = FrameTimeline::Now();
+				const char* mode = interval < 0 ? "adaptive" : interval == 0 ? "immediate" : "vsync";
+				FrameTimeline::Write({"swap_interval", frame, now, now,
+					static_cast<std::uint64_t>(interval < 0 ? -interval : interval), 0, mode});
+			}
+			if (prepareStarted)
+				FrameTimeline::Write({"driver_swap_prepare", frame, prepareStarted, FrameTimeline::Now(), 0, 0, "end_gpu", 0, "worker"});
+			FrameTimeline::Span duration("sdl_gl_swap", frame);
+			SDL_GL_SwapWindow(window);
+		} else {
+			AndroidPerformanceHints::BeforeSwap();
+			SDL_GL_SwapWindow(window);
+			AndroidPerformanceHints::AfterSwap();
+		}
+		GpuFrameUsage::AfterSwap(window);
 	}
 
 
@@ -1694,20 +1802,26 @@ namespace lime {
 
 		if (context && !sdlRenderer) {
 
-			if (renderThread.IsRunning () && OpenGLBindings::isMultiThreaded) {
-				// NF port: the worker owns the context and swaps. It is not a thread the
-				// collector knows, so the swap's blocking section stays with the main
-				// thread's own swaps below.
-				renderThread.PushCommand ([this] () {
-					SDL_GL_SwapWindow (sdlWindow);
+			const bool threaded = renderThread.IsRunning () && OpenGLBindings::isMultiThreaded;
+			const auto frame = FrameTimeline::CurrentRender ();
+			FrameTimeline::EndCommands (threaded);
+
+			if (threaded) {
+
+				if (renderThread.PushCommand ([this, frame] () {
+					SwapGLWindow (sdlWindow, renderThread, frame);
 					SDLApplication::NoteContextFlip ();
-				});
-				renderThread.Flip ();
-			} else {
+				})) {
+					renderThread.Flip ();
+				}
+
+			} else if (SDL_GL_GetCurrentWindow () == sdlWindow) {
+
 				SDLApplication::EnterSwapBlocking ();
-				SDL_GL_SwapWindow (sdlWindow);
+				SwapGLWindow (sdlWindow, renderThread, frame);
 				SDLApplication::ExitSwapBlocking ();
 				SDLApplication::NoteContextFlip ();
+
 			}
 
 		} else if (sdlRenderer) {
@@ -1720,7 +1834,6 @@ namespace lime {
 		}
 
 	}
-
 
 	int SDLWindow::GetVSyncInterval () const {
 

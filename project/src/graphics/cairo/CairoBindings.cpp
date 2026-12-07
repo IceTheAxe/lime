@@ -1,6 +1,7 @@
 #include <cairo.h>
 #include <cairo-ft.h>
-#include <map>
+#include <mutex>
+#include <unordered_map>
 #include <math/Matrix3.h>
 #include <math/Rectangle.h>
 #include <math/Vector2.h>
@@ -23,19 +24,46 @@ namespace lime {
 	static int id_y;
 	static bool init = false;
 	cairo_user_data_key_t userData;
-	std::map<void*, void*> cairoObjects;
-	Mutex cairoObjects_Mutex;
+	class CairoHandleRegistry {
+	public:
+		void* Find (void* nativeObject) {
+			std::lock_guard<std::mutex> lock (mutex);
+			const auto entry = handles.find (nativeObject);
+			return entry == handles.end () ? nullptr : entry->second;
+		}
+
+		void Remember (void* nativeObject, void* wrapper) {
+			std::lock_guard<std::mutex> lock (mutex);
+			handles[nativeObject] = wrapper;
+		}
+
+		void Forget (void* nativeObject) {
+			std::lock_guard<std::mutex> lock (mutex);
+			handles.erase (nativeObject);
+		}
+
+		// Records a wrapper only where none is recorded yet, and returns the one
+		// that is kept, as two threads can make one for the same object at once
+		void* RememberIfAbsent (void* nativeObject, void* wrapper) {
+			std::lock_guard<std::mutex> lock (mutex);
+			const auto entry = handles.find (nativeObject);
+			if (entry != handles.end ()) return entry->second;
+			handles[nativeObject] = wrapper;
+			return wrapper;
+		}
+
+	private:
+		std::mutex mutex;
+		std::unordered_map<void*, void*> handles;
+	};
+
+	static CairoHandleRegistry cairoObjects;
 
 
-	// The wrapper made for a Cairo object, or 0, read under the lock the
-	// finalizers erase with, which lookups didn't take (#2571)
+	// The wrapper made for a Cairo object, or 0
 	void* GetCairoObject (void* key) {
 
-		cairoObjects_Mutex.Lock ();
-		std::map<void*, void*>::iterator it = cairoObjects.find (key);
-		void* object = it != cairoObjects.end () ? it->second : 0;
-		cairoObjects_Mutex.Unlock ();
-		return object;
+		return cairoObjects.Find (key);
 
 	}
 
@@ -45,21 +73,7 @@ namespace lime {
 	// kept and returned, and the new one is left to its finalizer
 	void* SetCairoObject (void* key, void* object) {
 
-		cairoObjects_Mutex.Lock ();
-		std::map<void*, void*>::iterator it = cairoObjects.find (key);
-
-		if (it != cairoObjects.end ()) {
-
-			object = it->second;
-
-		} else {
-
-			cairoObjects[key] = object;
-
-		}
-
-		cairoObjects_Mutex.Unlock ();
-		return object;
+		return cairoObjects.RememberIfAbsent (key, object);
 
 	}
 
@@ -67,10 +81,7 @@ namespace lime {
 	// A finalizer forgets its object only where the wrapper recorded is its own
 	void EraseCairoObject (void* key, void* object) {
 
-		cairoObjects_Mutex.Lock ();
-		std::map<void*, void*>::iterator it = cairoObjects.find (key);
-		if (it != cairoObjects.end () && it->second == object) cairoObjects.erase (it);
-		cairoObjects_Mutex.Unlock ();
+		if (cairoObjects.Find (key) == object) cairoObjects.Forget (key);
 
 	}
 
@@ -369,9 +380,7 @@ namespace lime {
 		cairo_t* cairo = cairo_create ((cairo_surface_t*)val_data (surface));
 
 		value object = CFFIPointer (cairo, gc_cairo);
-		cairoObjects_Mutex.Lock ();
-		cairoObjects[cairo] = object;
-		cairoObjects_Mutex.Unlock ();
+		cairoObjects.Remember (cairo, object);
 		return object;
 
 	}
@@ -382,9 +391,7 @@ namespace lime {
 		cairo_t* cairo = cairo_create ((cairo_surface_t*)surface->ptr);
 
 		HL_CFFIPointer* object = HLCFFIPointer (cairo, (hl_finalizer)hl_gc_cairo);
-		cairoObjects_Mutex.Lock ();
-		cairoObjects[cairo] = object;
-		cairoObjects_Mutex.Unlock ();
+		cairoObjects.Remember (cairo, object);
 		return object;
 
 	}
@@ -641,9 +648,7 @@ namespace lime {
 		cairo_font_face_set_user_data (cairoFont, &userData, fontReference, gc_user_data);
 
 		value object = CFFIPointer (cairoFont, gc_cairo_font_face);
-		cairoObjects_Mutex.Lock ();
-		cairoObjects[cairoFont] = object;
-		cairoObjects_Mutex.Unlock ();
+		cairoObjects.Remember (cairoFont, object);
 		return object;
 		#else
 		return 0;
@@ -662,9 +667,7 @@ namespace lime {
 		cairo_font_face_set_user_data (cairoFont, &userData, fontReference, gc_user_data);
 
 		HL_CFFIPointer* object = HLCFFIPointer (cairoFont, (hl_finalizer)hl_gc_cairo_font_face);
-		cairoObjects_Mutex.Lock ();
-		cairoObjects[cairoFont] = object;
-		cairoObjects_Mutex.Unlock ();
+		cairoObjects.Remember (cairoFont, object);
 		return object;
 		#else
 		return 0;
@@ -1058,9 +1061,7 @@ namespace lime {
 		cairo_surface_t* surface = cairo_image_surface_create ((cairo_format_t)format, width, height);
 
 		value object = CFFIPointer (surface, gc_cairo_surface);
-		cairoObjects_Mutex.Lock ();
-		cairoObjects[surface] = object;
-		cairoObjects_Mutex.Unlock ();
+		cairoObjects.Remember (surface, object);
 		return object;
 
 	}
@@ -1071,9 +1072,7 @@ namespace lime {
 		cairo_surface_t* surface = cairo_image_surface_create ((cairo_format_t)format, width, height);
 
 		HL_CFFIPointer* object = HLCFFIPointer (surface, (hl_finalizer)hl_gc_cairo_surface);
-		cairoObjects_Mutex.Lock ();
-		cairoObjects[surface] = object;
-		cairoObjects_Mutex.Unlock ();
+		cairoObjects.Remember (surface, object);
 		return object;
 
 	}
@@ -1084,9 +1083,7 @@ namespace lime {
 		cairo_surface_t* surface = cairo_image_surface_create_for_data ((unsigned char*)DataPointerToAddress (data), (cairo_format_t)format, width, height, stride);
 
 		value object = CFFIPointer (surface, gc_cairo_surface);
-		cairoObjects_Mutex.Lock ();
-		cairoObjects[surface] = object;
-		cairoObjects_Mutex.Unlock ();
+		cairoObjects.Remember (surface, object);
 		return object;
 
 	}
@@ -1097,9 +1094,7 @@ namespace lime {
 		cairo_surface_t* surface = cairo_image_surface_create_for_data ((unsigned char*)DataPointerToAddress (data), (cairo_format_t)format, width, height, stride);
 
 		HL_CFFIPointer* object = HLCFFIPointer (surface, (hl_finalizer)hl_gc_cairo_surface);
-		cairoObjects_Mutex.Lock ();
-		cairoObjects[surface] = object;
-		cairoObjects_Mutex.Unlock ();
+		cairoObjects.Remember (surface, object);
 		return object;
 
 	}
@@ -1400,9 +1395,7 @@ namespace lime {
 		cairo_pattern_t* pattern = cairo_pattern_create_for_surface ((cairo_surface_t*)val_data (surface));
 
 		value object = CFFIPointer (pattern, gc_cairo_pattern);
-		cairoObjects_Mutex.Lock ();
-		cairoObjects[pattern] = object;
-		cairoObjects_Mutex.Unlock ();
+		cairoObjects.Remember (pattern, object);
 		return object;
 
 	}
@@ -1413,9 +1406,7 @@ namespace lime {
 		cairo_pattern_t* pattern = cairo_pattern_create_for_surface ((cairo_surface_t*)surface->ptr);
 
 		HL_CFFIPointer* object = HLCFFIPointer (pattern, (hl_finalizer)hl_gc_cairo_pattern);
-		cairoObjects_Mutex.Lock ();
-		cairoObjects[pattern] = object;
-		cairoObjects_Mutex.Unlock ();
+		cairoObjects.Remember (pattern, object);
 		return object;
 
 	}
@@ -1426,9 +1417,7 @@ namespace lime {
 		cairo_pattern_t* pattern = cairo_pattern_create_linear (x0, y0, x1, y1);
 
 		value object = CFFIPointer (pattern, gc_cairo_pattern);
-		cairoObjects_Mutex.Lock ();
-		cairoObjects[pattern] = object;
-		cairoObjects_Mutex.Unlock ();
+		cairoObjects.Remember (pattern, object);
 		return object;
 
 	}
@@ -1439,9 +1428,7 @@ namespace lime {
 		cairo_pattern_t* pattern = cairo_pattern_create_linear (x0, y0, x1, y1);
 
 		HL_CFFIPointer* object = HLCFFIPointer (pattern, (hl_finalizer)hl_gc_cairo_pattern);
-		cairoObjects_Mutex.Lock ();
-		cairoObjects[pattern] = object;
-		cairoObjects_Mutex.Unlock ();
+		cairoObjects.Remember (pattern, object);
 		return object;
 
 	}
@@ -1452,9 +1439,7 @@ namespace lime {
 		cairo_pattern_t* pattern = cairo_pattern_create_radial (cx0, cy0, radius0, cx1, cy1, radius1);
 
 		value object = CFFIPointer (pattern, gc_cairo_pattern);
-		cairoObjects_Mutex.Lock ();
-		cairoObjects[pattern] = object;
-		cairoObjects_Mutex.Unlock ();
+		cairoObjects.Remember (pattern, object);
 		return object;
 
 	}
@@ -1465,9 +1450,7 @@ namespace lime {
 		cairo_pattern_t* pattern = cairo_pattern_create_radial (cx0, cy0, radius0, cx1, cy1, radius1);
 
 		HL_CFFIPointer* object = HLCFFIPointer (pattern, (hl_finalizer)hl_gc_cairo_pattern);
-		cairoObjects_Mutex.Lock ();
-		cairoObjects[pattern] = object;
-		cairoObjects_Mutex.Unlock ();
+		cairoObjects.Remember (pattern, object);
 		return object;
 
 	}
@@ -1478,9 +1461,7 @@ namespace lime {
 		cairo_pattern_t* pattern = cairo_pattern_create_rgb (r, g, b);
 
 		value object = CFFIPointer (pattern, gc_cairo_pattern);
-		cairoObjects_Mutex.Lock ();
-		cairoObjects[pattern] = object;
-		cairoObjects_Mutex.Unlock ();
+		cairoObjects.Remember (pattern, object);
 		return object;
 
 	}
@@ -1491,9 +1472,7 @@ namespace lime {
 		cairo_pattern_t* pattern = cairo_pattern_create_rgb (r, g, b);
 
 		HL_CFFIPointer* object = HLCFFIPointer (pattern, (hl_finalizer)hl_gc_cairo_pattern);
-		cairoObjects_Mutex.Lock ();
-		cairoObjects[pattern] = object;
-		cairoObjects_Mutex.Unlock ();
+		cairoObjects.Remember (pattern, object);
 		return object;
 
 	}
@@ -1504,9 +1483,7 @@ namespace lime {
 		cairo_pattern_t* pattern = cairo_pattern_create_rgba (r, g, b, a);
 
 		value object = CFFIPointer (pattern, gc_cairo_pattern);
-		cairoObjects_Mutex.Lock ();
-		cairoObjects[pattern] = object;
-		cairoObjects_Mutex.Unlock ();
+		cairoObjects.Remember (pattern, object);
 		return object;
 
 	}
@@ -1517,9 +1494,7 @@ namespace lime {
 		cairo_pattern_t* pattern = cairo_pattern_create_rgba (r, g, b, a);
 
 		HL_CFFIPointer* object = HLCFFIPointer (pattern, (hl_finalizer)hl_gc_cairo_pattern);
-		cairoObjects_Mutex.Lock ();
-		cairoObjects[pattern] = object;
-		cairoObjects_Mutex.Unlock ();
+		cairoObjects.Remember (pattern, object);
 		return object;
 
 	}

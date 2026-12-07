@@ -29,6 +29,7 @@ namespace lime {
 			// independent render tick ignore both.
 			virtual void SetRenderFrameRate (double frameRate) {}
 			virtual void SetLockRender (bool split) {}
+			virtual void SetStableUpdatePacing (bool enabled) {};
 			virtual void SetBackgroundFrameRate (double frameRate) {}
 			virtual void SetIdleEvents (bool enabled) {}
 			virtual void SetIdleFrameRate (double frameRate) {}

@@ -30,6 +30,7 @@
 #include <graphics/utils/ImageDataUtil.h>
 #include <graphics/Image.h>
 #include <graphics/ImageBuffer.h>
+#include <graphics/GpuFrameUsage.h>
 #include <graphics/RenderEvent.h>
 #ifdef LIME_VULKAN
 #include <graphics/vulkan/VKRenderer.h>
@@ -2032,6 +2033,16 @@ namespace lime {
 
 	}
 
+
+	void lime_application_set_stable_update_pacing (value application, bool enabled) {
+		Application* app = (Application*)val_data (application);
+		app->SetStableUpdatePacing (enabled);
+	}
+
+	HL_PRIM void HL_NAME(hl_application_set_stable_update_pacing) (HL_CFFIPointer* application, bool enabled) {
+		Application* app = (Application*)application->ptr;
+		app->SetStableUpdatePacing (enabled);
+	}
 
 	bool lime_application_update (value application) {
 
@@ -5719,6 +5730,13 @@ namespace lime {
 
 		RenderEvent::callback = new ValuePointer (callback);
 		RenderEvent::eventObject = new ValuePointer (eventObject);
+
+	}
+
+
+	value lime_novaflare_gpu_usage (value enabled) {
+
+		return alloc_float (GpuFrameUsage::Read (val_bool (enabled)));
 
 	}
 
@@ -12568,6 +12586,59 @@ namespace lime {
 	}
 
 
+	#if defined(LIME_PNG) || defined(LIME_JPEG)
+	static value DecodeScaledImage (value data, value buffer, ImageDecodeScale& scale) {
+
+		Bytes bytes;
+		Resource resource;
+		if (val_is_string (data)) {
+			resource = Resource (val_string (data));
+		} else {
+			bytes.Set (data);
+			if (!bytes.b || bytes.length == 0) return alloc_null ();
+			resource = Resource (&bytes);
+		}
+
+		ImageBuffer imageBuffer (alloc_null ());
+		bool decoded = false;
+		#ifdef LIME_PNG
+		decoded = PNG::Decode (&resource, &imageBuffer, true, &scale);
+		#endif
+		#ifdef LIME_JPEG
+		if (!decoded && !scale.pngRecognized && !scale.allocationFailed) decoded = JPEG::Decode (&resource, &imageBuffer, true, &scale);
+		#endif
+		if (!decoded) return alloc_null ();
+
+		value result = alloc_empty_object ();
+		alloc_field (result, val_id ("buffer"), imageBuffer.Value (buffer));
+		alloc_field (result, val_id ("sourceWidth"), alloc_int (scale.sourceWidth));
+		alloc_field (result, val_id ("sourceHeight"), alloc_int (scale.sourceHeight));
+		return result;
+
+	}
+	#endif
+
+
+	value lime_image_load_scaled (value data, value buffer, value options) {
+
+		#if defined(LIME_PNG) || defined(LIME_JPEG)
+		if (val_is_null (data) || val_is_null (buffer) || val_is_null (options)) return alloc_null ();
+		ImageDecodeScale scale = {};
+		scale.maximum = val_int (val_field (options, val_id ("maximum")));
+		scale.threshold = val_int (val_field (options, val_id ("threshold")));
+		scale.ratio = val_number (val_field (options, val_id ("ratio")));
+		if (scale.maximum <= 0 && scale.ratio >= 1) return alloc_null ();
+
+		value result = DecodeScaledImage (data, buffer, scale);
+		if (scale.allocationFailed) val_throw (alloc_string ("Could not allocate resized image pixels"));
+		return result;
+		#else
+		return alloc_null ();
+		#endif
+
+	}
+
+
 	HL_PRIM bool HL_NAME(hl_vk_get_pipeline_cache_data) (HL_CFFIPointer* window, int instanceHigh, int instanceLow, int deviceHigh, int deviceLow,
 		int cacheHigh, int cacheLow, Bytes* bytes) {
 
@@ -16256,6 +16327,7 @@ namespace lime {
 	DEFINE_PRIME2v (lime_application_set_frame_rate);
 	DEFINE_PRIME2v (lime_application_set_render_frame_rate);
 	DEFINE_PRIME2v (lime_application_set_split_update);
+	DEFINE_PRIME2v (lime_application_set_stable_update_pacing);
 	DEFINE_PRIME5v (lime_application_set_modal_callbacks);
 	DEFINE_PRIME1v (lime_application_defer_modal_exception);
 	DEFINE_PRIME2 (lime_application_set_menu);
@@ -16384,6 +16456,7 @@ namespace lime {
 	DEFINE_PRIME2 (lime_image_load);
 	DEFINE_PRIME2 (lime_image_load_bytes);
 	DEFINE_PRIME2 (lime_image_load_file);
+	DEFINE_PRIME3 (lime_image_load_scaled);
 	DEFINE_PRIME1v (lime_image_set_max_texture_size);
 	DEFINE_PRIME1 (lime_system_get_hint);
 	DEFINE_PRIME2v (lime_system_set_hint);
@@ -16466,6 +16539,7 @@ namespace lime {
 	DEFINE_PRIME1v (lime_menu_set_open_items);
 	DEFINE_PRIME2v (lime_mouse_event_manager_register);
 	DEFINE_PRIME1v (lime_neko_execute);
+	DEFINE_PRIM (lime_novaflare_gpu_usage, 1);
 	DEFINE_PRIME2v (lime_orientation_event_manager_register);
 	DEFINE_PRIME3 (lime_png_decode_bytes);
 	DEFINE_PRIME3 (lime_png_decode_file);
@@ -16751,6 +16825,7 @@ namespace lime {
 	DEFINE_HL_PRIM (_VOID, hl_application_set_frame_rate, _TCFFIPOINTER _F64);
 	DEFINE_HL_PRIM (_VOID, hl_application_set_render_frame_rate, _TCFFIPOINTER _F64);
 	DEFINE_HL_PRIM (_VOID, hl_application_set_split_update, _TCFFIPOINTER _BOOL);
+	DEFINE_HL_PRIM (_VOID, hl_application_set_stable_update_pacing, _TCFFIPOINTER _BOOL);
 	DEFINE_HL_PRIM (_VOID, hl_application_set_modal_callbacks, _TCFFIPOINTER _FUN(_VOID, _NO_ARG) _FUN(_VOID, _NO_ARG) _FUN(_VOID, _NO_ARG) _FUN(_VOID, _NO_ARG));
 	DEFINE_HL_PRIM (_VOID, hl_application_defer_modal_exception, _TCFFIPOINTER);
 	DEFINE_HL_PRIM (_BOOL, hl_application_set_menu, _TCFFIPOINTER _TBYTES);

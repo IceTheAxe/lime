@@ -92,6 +92,7 @@ class Window
 	**/
 	public var displayMode(get, set):DisplayMode;
 	public var lockRender(get, set):Bool;
+	public var stableUpdatePacing(get, set):Bool;
 
 	/**
 		Whether the window takes drags from other windows and applications,
@@ -459,6 +460,7 @@ class Window
 	@:noCompletion private var __borderless:Bool;
 	@:noCompletion private var __drawFrameRate:Int;
 	@:noCompletion private var __lockRender:Bool = false;
+	@:noCompletion private var __stableUpdatePacing:Bool = false;
 	@:noCompletion private var __fullscreen:Bool;
 	@:noCompletion private var __height:Int;
 	@:noCompletion private var __hidden:Bool;
@@ -3183,6 +3185,20 @@ class Window
 
 		__backend.setLockRender(value);
 		return __lockRender = value;
+	}
+
+	@:noCompletion private inline function get_stableUpdatePacing():Bool
+	{
+		return __stableUpdatePacing;
+	}
+
+	@:noCompletion private function set_stableUpdatePacing(value:Bool):Bool
+	{
+		#if (!air && !flash && !(js && html5) && (android || windows || linux || mac))
+		return __stableUpdatePacing = __backend.setStableUpdatePacing(value);
+		#else
+		return false;
+		#end
 	}
 
 	@:noCompletion private inline function get_drawFrameRate():Int

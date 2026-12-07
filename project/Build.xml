@@ -76,7 +76,9 @@
 		<compilerflag value="-I${VULKAN_SDK}/include" if="mac VULKAN_SDK LIME_VULKAN" />
 		<compilerflag value="-I${VULKAN_SDK}/include" if="linux VULKAN_SDK LIME_VULKAN" />
 
-		<file name="src/ExternalInterface.cpp" />
+		<file name="src/ExternalInterface.cpp">
+			<depend name="include/graphics/RenderThread.h" />
+		</file>
 
 		<section if="LIME_CAIRO">
 
@@ -226,7 +228,9 @@
 			<compilerflag value="-DLIME_OPENGL" />
 			<compilerflag value="-I${DEVELOPER_DIR}/Platforms/AppleTVOS.platform/Developer/SDKs/AppleTVOS${TVOS_VER}.sdk/" if="tvos" />
 
-			<file name="src/graphics/opengl/OpenGLBindings.cpp" />
+			<file name="src/graphics/opengl/OpenGLBindings.cpp">
+				<depend name="include/graphics/RenderThread.h" />
+			</file>
 
 		</section>
 
@@ -288,7 +292,10 @@
 			<compilerflag value="-DAPPLETV" if="tvos" />
 			<compilerflag value="-DHAVE_STDIO_H" unless="windows" />
 
-			<file name="src/backend/sdl/SDLApplication.cpp" />
+			<file name="src/backend/sdl/SDLApplication.cpp">
+				<depend name="src/backend/sdl/SDLApplication.h" />
+				<depend name="include/graphics/RenderThread.h" />
+			</file>
 			<file name="src/backend/sdl/SDLGamepad.cpp" />
 			<file name="src/backend/sdl/SDLJoystick.cpp" />
 			<file name="src/backend/sdl/SDLScreenKeyboard.cpp" />
@@ -305,7 +312,10 @@
 			<file name="src/backend/sdl/SDLWebViewStub.cpp" unless="LIME_WEBVIEW" />
 			<file name="src/backend/sdl/SDLMutex.cpp" />
 			<file name="src/backend/sdl/SDLSystem.cpp" />
-			<file name="src/backend/sdl/SDLWindow.cpp" />
+			<file name="src/backend/sdl/SDLWindow.cpp">
+				<depend name="src/backend/sdl/SDLApplication.h" />
+				<depend name="include/graphics/RenderThread.h" />
+			</file>
 			<file name="src/backend/sdl/SDLWindowMac.mm" if="mac" />
 			<file name="src/graphics/vulkan/VKRenderer.cpp" if="LIME_VULKAN" />
 
@@ -369,7 +379,15 @@
 		<file name="src/graphics/format/GIF.cpp" />
 		<file name="src/graphics/RenderEvent.cpp" />
 		<!-- NF port: optional GL render worker (runtime-switched via GL.setMultiThreaded) -->
-		<file name="src/graphics/RenderThread.cpp" />
+		<file name="src/graphics/RenderThread.cpp">
+			<depend name="include/graphics/RenderThread.h" />
+		</file>
+		<file name="src/graphics/FrameTimeline.cpp" />
+		<file name="src/graphics/GpuFrameUsage.cpp" />
+		<file name="src/graphics/GpuFrameUsage.cpp">
+			<depend name="include/graphics/GpuFrameUsage.h" />
+		</file>
+		<file name="src/graphics/AndroidPerformanceHints.cpp" if="android" />
 		<file name="src/graphics/SharedBufferManager.cpp" />
 		<file name="src/graphics/PerformanceMonitor.cpp" />
 		<file name="src/graphics/utils/ImageDataUtil.cpp" />
@@ -500,6 +518,7 @@
 	<target id="lime" output="${LIBPREFIX}lime${DEBUGEXTRA}${LIBSUFFIX}" tool="linker" toolid="${STD_MODULE_LINK}">
 
 		<outdir name="${OUTPUT_DIR}/${BINDIR}" />
+		<depend name="${HXCPP}/toolchain/android-toolchain-clang.xml" if="android HXCPP_ARM64 || android HXCPP_X86_64" unless="static_link" />
 
 		<files id="lime" />
 		<files id="android-cpufeatures" if="android" />

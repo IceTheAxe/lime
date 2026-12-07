@@ -398,7 +398,7 @@ class AudioStreamQueueTest extends Test
 	}
 
 	/** The stream's time, once it is playing again, is at or a little past `time` **/
-	private static function assertPlaysFrom(source:AudioSource, time:Int, ?pos:haxe.PosInfos):Void
+	private static function assertPlaysFrom(source:AudioSource, time:Float, ?pos:haxe.PosInfos):Void
 	{
 		Assert.equals(AL.PLAYING, stateOf(source), "the stream is not playing", pos);
 		var now = source.currentTime;

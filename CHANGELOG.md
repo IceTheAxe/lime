@@ -279,6 +279,7 @@ All changes:
 - Fixed `ALC.makeContextCurrent(null)` on Neko and C++, which kept the context that was current where it should leave none (#2754).
 - Fixed `AL.genBuffers()` and `AL.genSources()` giving null on Neko and C++ when no context is current, where HashLink gave an empty array (#2751).
 - Fixed `AL.isExtensionPresent()` giving false for every name where OpenAL is not OpenAL Soft: on iOS, tvOS, WebAssembly and `-static` desktop builds (#2753).
+- Fixed WebAssembly builds with `-D scriptable`, which lets cppia scripts call compiled code, failing to compile, as Haxe gave `HTTPRequest`'s fetch callbacks cppia wrappers that don't compile (#2786).
 - Fixed `AudioSource.currentTime` of a sound that is not streamed reading twice the time it had played, and a seek landing at half the time set, for 16-bit sound on MojoAL, which `-static` desktop, Switch and WinRT builds use (#2756).
 - Fixed `ALC.closeDevice()` forgetting a device OpenAL refused to close, as MojoAL does one with a buffer still on it, so the device of its context was then one Lime didn't know (#2755).
 - Fixed `Font.decompose()`, `getGlyphs()` and `getGlyphMetrics()`, and on HashLink the glyph renders and a HarfBuzz buffer's glyph infos and positions, reading a font or buffer that a collection inside the call had freed, when nothing else held it, as in `Font.fromFile(path).decompose()` (#2758).
@@ -359,6 +360,8 @@ All changes:
 - Fixed `Image.floodFill()` not filling a lone pixel, reading a start point outside the image, and filling past an image that is part of a larger buffer.
 - Fixed `Image.threshold()` comparing the masked pixel with the whole threshold, and comparing colours byte by byte rather than as ARGB numbers.
 - Fixed `ImageDataUtil.gaussianBlur()` ignoring its strength, so OpenFL's glows and drop shadows drawn in software came out as the same faint halo whatever their strength.
+- Fixed `ImageDataUtil.gaussianBlur()` with a source rectangle larger than the image writing past the image's pixels, as OpenFL's `BitmapData.applyFilter()` can, blurring an image one pixel tall with the row after it, and blurring a rectangle of no size. As in Flash, it blurs the part of the rectangle inside both images.
+- Fixed `ImageDataUtil.gaussianBlur()` of an ARGB32 image taking its blue as its alpha.
 - Fixed writing a premultiplied colour changing the caller's colour, and native code premultiplying with different rounding.
 - Fixed `ARGB.readUInt8()` reading some formats' bytes into the wrong channels.
 - Fixed `ImageBuffer.clone()` on Flash sharing the original's pixel data.
@@ -452,6 +455,7 @@ All changes:
 - Fixed a `once` listener that adds itself again while it runs being called again in the same dispatch.
 - Fixed a `ThreadPool` job canceled while it waited on the threads' queue still running, and a main thread job canceled by its own output holding up the next one.
 - Fixed a canceled `BackgroundWorker` run being heard as the next run, as runs shared their messages and canceled flag.
+- Fixed `BackgroundWorker.run()` throwing "Threads are not supported on Emscripten" on WebAssembly. There it does the work on the calling thread, as on HTML5 and as a `ThreadPool` job does (#2787).
 - Fixed removing the default asset library leaving what it cached under its bare IDs, a load started before `unload()` going on reporting to the library, so it didn't load again, and an asset a packed library doesn't hold whole, or that doesn't decompress, not failing its load.
 - Fixed the page keeping every message its HTML5 workers send after `onMessage` heard them, the HTML5 cursor setters throwing on a window with no element, and an HTML5 frame rate within 2 ms of a faster display's refresh not being capped.
 - Fixed the tools' version conditions not ordering pre-release versions as semver does and not ignoring build metadata, the application title not being escaped in Apple Info.plist files and Xcode projects, and a haxelib given a path of its own leaving out its dependencies' class paths.
@@ -485,6 +489,9 @@ All changes:
 - Fixed `getBufferSubData()` reading nothing on OpenGL ES 3 contexts, as on iOS and with `angle`, which now read the buffer through a mapping, as WebGL 2 does over OpenGL ES.
 - Fixed texture frames from `VideoDecoder` on Windows losing the frame at which Direct3D couldn't convert them and decoding went on in memory, the first frame where Direct3D runs in software, as on Microsoft's Basic Render Driver.
 - Fixed a thread spinning forever in Cairo on macOS, Linux, Android, iOS and tvOS when two threads made the application's first image surfaces at the same moment, as Cairo was built there without atomic operations.
+- Fixed `FileDialog` dialogs opened while another is open corrupting each other's paths and memory, as tinyfiledialogs keeps them in the same buffers. A dialog now opens once the one before it closes.
+- Fixed `AudioBuffer.readSamples()` of streamed buffers on two threads at once corrupting the list of open readers, so that reads failed or ended the application, and a read closing a reader another thread was decoding with.
+- Fixed `lime create project` from a haxelib install making a project that doesn't build, as the template's empty `Assets` folder wasn't in the package, and `lime create extension` leaving out the template's `.gitignore`.
 
 8.3.2 (05/13/2026)
 ------------------

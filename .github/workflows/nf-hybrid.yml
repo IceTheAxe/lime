@@ -41,7 +41,9 @@ jobs:
             ndll: Android
             command: lime rebuild android -release -nocolor -verbose -nocffi -eval
           - target: ios
-            os: macos-latest
+            # The arm64 runners are heavily contended; the Intel ones are the same Xcode
+            # cross build and, as in the full CI, easier to get.
+            os: macos-15-intel
             ndll: iPhone
             command: lime rebuild ios -clean -release -verbose -nocolor -eval
 

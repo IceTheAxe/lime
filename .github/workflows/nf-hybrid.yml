@@ -38,6 +38,12 @@ jobs:
             os: macos-15-intel
             ndll: MacArm64
             command: lime rebuild mac -release -arm64 -nocolor -verbose -nocffi
+          # The Intel runner that builds and runs the engine needs its own platform's ndll
+          # to start the lime tools, so Mac64 ships beside MacArm64.
+          - target: mac-intel
+            os: macos-15-intel
+            ndll: Mac64
+            command: lime rebuild mac -64 -release -nocolor -verbose -nocffi
           - target: android
             os: macos-15-intel
             ndll: Android
@@ -171,6 +177,10 @@ jobs:
         with:
           name: NF-Lime-mac-NDLL
           path: source/ndll/MacArm64/
+      - uses: actions/download-artifact@v8
+        with:
+          name: NF-Lime-mac-intel-NDLL
+          path: source/ndll/Mac64/
       - uses: actions/download-artifact@v8
         with:
           name: NF-Lime-android-NDLL

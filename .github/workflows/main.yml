@@ -7,9 +7,12 @@ on:
     branches-ignore:
       - haxelib
       - nf-haxelib
+      - NF-Lime-8.4.0-sync
   pull_request:
     # ready_for_review, so a draft starts its run when it is marked ready
     types: [opened, synchronize, reopened, ready_for_review]
+    branches-ignore:
+      - NF-Lime-8.4.0-sync
   # A manual run can be narrowed to some jobs and some unit tests, to check a fix to a few failures
   workflow_dispatch:
     inputs:

@@ -1,0 +1,141 @@
+# NF-only CI: rebuilds the native libraries NovaFlare actually consumes.
+# No samples, docs, HashLink, Neko, Flash, ARM64 Linux or haxelib packaging.
+name: NF hybrid (Lime 8.4.0)
+
+on:
+  push:
+    branches: [NF-Lime-8.4.0-sync]
+  pull_request:
+    branches: [NF-Lime-8.4.0-sync]
+  workflow_dispatch:
+
+env:
+  HAXE_VERSION: 4.3.7
+  HXCPP_NONINTERACTIVE: 1
+
+jobs:
+  rebuild:
+    # workflow_dispatch cannot be branch-filtered by `on`, so guard it here too.
+    if: >-
+      (github.event_name == 'pull_request' && github.base_ref == 'NF-Lime-8.4.0-sync') ||
+      (github.event_name != 'pull_request' && github.ref == 'refs/heads/NF-Lime-8.4.0-sync')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows
+            os: windows-latest
+            ndll: Windows64
+            command: lime rebuild windows -64 -release -nocolor -verbose -nocffi
+          - target: linux
+            os: ubuntu-22.04
+            ndll: Linux64
+            command: lime rebuild linux -64 -release -nocolor -verbose -nocffi
+          - target: mac
+            os: macos-latest
+            ndll: MacArm64
+            command: lime rebuild mac -release -arm64 -nocolor -verbose -nocffi
+          - target: android
+            os: macos-latest
+            ndll: Android
+            command: lime rebuild android -nocolor -verbose -nocffi -eval
+          - target: ios
+            os: macos-latest
+            ndll: iPhone
+            command: lime rebuild ios -release -nocolor -verbose -nocffi -eval
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+
+      # Same system packages as the full CI's linux job, minus the unit-test extras.
+      - name: Install Linux system dependencies
+        if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev libglu1-mesa-dev gcc-multilib g++-multilib libasound2-dev libx11-dev libxext-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libpulse-dev libmbedtls-dev libpng-dev libturbojpeg-dev libuv1-dev libvorbis-dev libvulkan-dev
+
+      - name: Install Android NDK
+        if: matrix.target == 'android'
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r28c
+
+      - uses: actions/setup-java@v5
+        if: matrix.target == 'android'
+        with:
+          distribution: zulu
+          java-version: 17
+
+      - uses: krdlab/setup-haxe@v2
+        with:
+          haxe-version: ${{ env.HAXE_VERSION }}
+
+      - name: Set HAXEPATH (Windows)
+        if: matrix.target == 'windows'
+        run: echo "HAXEPATH=$Env:HAXE_STD_PATH\.." >> $Env:GITHUB_ENV
+
+      - name: Set HAXEPATH (Unix)
+        if: matrix.target != 'windows'
+        run: echo "HAXEPATH=$HAXE_STD_PATH/.." >> $GITHUB_ENV
+
+      - name: Install Haxe dependencies
+        uses: ./.github/actions/install-haxelib-libraries
+        with:
+          libraries: |
+            native-desktop 1.2.2
+            native-ipc 1.0.0
+            StageWebView 1.1.2
+            wsproto 1.2.0
+            crossbyte 1.0.1
+            lime-mesa 1.0.0
+            lime-angle 1.1.0
+            lime-moltenvk 1.0.0
+            format 3.8.0
+            hxp 1.3.1
+            utest 1.13.2
+            libhxcpp 6.0.4
+
+      - name: Set up libhxcpp
+        shell: bash
+        run: haxelib run libhxcpp setup
+
+      # Desktop: the local action builds the tools with Haxe 4.3 and restores 4.3.7.
+      - uses: ./.github/actions/rebuild-lime-tools
+        if: matrix.target != 'android' && matrix.target != 'ios'
+        with:
+          haxe-version: ${{ env.HAXE_VERSION }}
+
+      - name: Set up Lime
+        if: matrix.target != 'android' && matrix.target != 'ios'
+        run: haxelib run lime setup -alias -y -nocffi
+
+      # Android/iOS use -eval in the full CI and do not rebuild the tools.
+      - name: Prepare Lime
+        if: matrix.target == 'android' || matrix.target == 'ios'
+        shell: bash
+        run: |
+          haxelib dev lime "$GITHUB_WORKSPACE"
+          haxelib run lime setup -alias -y -nocffi -eval
+
+      - name: Configure Android support
+        if: matrix.target == 'android'
+        shell: bash
+        run: |
+          lime config ANDROID_SDK "$ANDROID_HOME" -eval
+          lime config ANDROID_NDK_ROOT "${{ steps.setup-ndk.outputs.ndk-path }}" -eval
+          lime config JAVA_HOME "$JAVA_HOME" -eval
+          lime config ANDROID_SETUP true -eval
+
+      - name: Rebuild Lime (${{ matrix.target }})
+        timeout-minutes: 90
+        run: ${{ matrix.command }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: NF-Lime-${{ matrix.target }}-NDLL
+          path: ndll/${{ matrix.ndll }}/
+          if-no-files-found: error

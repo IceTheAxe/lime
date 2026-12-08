@@ -1038,7 +1038,7 @@ class NativeWindow
 		return frameRate;
 	}
 
-	public function setStableUpdatePacing(value:Bool):Bool
+	public function setStableUpdatePacing(value:Int):Int
 	{
 		#if (!macro && lime_cffi && !disable_cffi && (android || windows || linux || mac))
 		if (handle != null)
@@ -1048,7 +1048,7 @@ class NativeWindow
 		}
 		#end
 
-		return false;
+		return 0;
 	}
 
 	public function setFullscreen(value:Bool):Bool

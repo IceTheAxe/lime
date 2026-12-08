@@ -107,6 +107,18 @@ namespace lime
 		if (now) FrameTimeline::Write({name, 0, now, now, value});
 	}
 
+	// The reserve the adaptive pacing starts from: a tenth of a millisecond at the least, a
+	// millisecond at the most, and never more than a quarter of the period
+	static double InitialUpdateSpinReserve(double periodMs)
+	{
+		return (std::min)(periodMs, (std::max)(0.1, (std::min)(periodMs / 4.0, 1.0)));
+	}
+
+	static void TraceUpdateSpinReserve(double reserveMs)
+	{
+		TraceFrameSetting("update_spin_reserve_ns", static_cast<std::uint64_t>(reserveMs * 1000000.0 + 0.5));
+	}
+
 	AutoGCRoot *Application::callback = 0;
 	SDLApplication *SDLApplication::currentApplication = 0;
 
@@ -607,6 +619,9 @@ namespace lime
 		mainLoopApplied = false;
 		mainThreadID = SDL_ThreadID();
 		requestedIdleFrameRate = 0.0;
+		stableUpdatePacingMode = 0;
+		stableUpdateSpinMs = 0.0;
+		stableUpdateWaitMs = 0.0;
 		timedUpdate = -1.0;
 		timersRanAt = 0.0;
 		SDL_AtomicSet(&s_frameRequested, 0);
@@ -1072,6 +1087,10 @@ namespace lime
 				allowBusyWait = (requestedProfile != MAIN_LOOP_PROFILE_LOW_ENERGY);
 				break;
 		}
+
+		// A window that asked for its own pacing spins whatever the profile says
+		if (stableUpdatePacingMode != 0)
+			allowBusyWait = true;
 
 		if (backgroundLimited)
 			allowBusyWait = false;
@@ -1582,6 +1601,10 @@ namespace lime
 	bool SDLApplication::SleepsOutTheRemainder() const
 	{
 
+		// A window with its own pacing spins for the frame, whichever profile is in use
+		if (stableUpdatePacingMode != 0)
+			return false;
+
 		// The precision profile, or busy waiting asked for by name, keeps the spin
 		return requestedProfile != MAIN_LOOP_PROFILE_PRECISION && requestedBusyWaitMode != MAIN_LOOP_BUSY_WAIT_ON;
 	}
@@ -2041,6 +2064,7 @@ namespace lime
 			lastUpdate = GetCurrentTimeMs();
 			MakeFrameDue(lastUpdate);
 			deltaRemainder = 0.0;
+			ResetStableUpdatePacing();
 			DispatchToEachWindow(WINDOW_ACTIVATE);
 
 			SDL_AtomicSet(&s_inBackground, 0);
@@ -3244,6 +3268,78 @@ namespace lime
 		ApplyMainLoopSettings();
 	}
 
+	void SDLApplication::SetStableUpdatePacing(int mode)
+	{
+
+		if (stableUpdatePacingMode == mode)
+			return;
+
+		stableUpdatePacingMode = mode;
+		ResetStableUpdatePacing();
+
+		// The wait spins or sleeps out the remainder by the new mode, so the settings are
+		// applied again, which also makes the next update due
+		ApplyMainLoopSettings();
+	}
+
+	double SDLApplication::StableUpdateSpinReserve() const
+	{
+
+		if (stableUpdatePacingMode != 2 || InBackground())
+			return 0.0;
+
+		#ifndef ANDROID
+		// A window without the keyboard focus is not being played
+		if (!SDL_GetKeyboardFocus())
+			return 0.0;
+		#endif
+
+		return (std::max)(stableUpdateSpinMs, InitialUpdateSpinReserve(framePeriod));
+	}
+
+	void SDLApplication::ObserveStableUpdateWait(double now)
+	{
+
+		if (stableUpdatePacingMode != 2 || now < nextUpdate)
+			return;
+
+		// A wait that ended late means the sleep was too short: the reserve grows by the lateness,
+		// and shrinks back towards the initial one while the waits keep ending on time
+		const double lateness = now - nextUpdate;
+		const double threshold = (std::max)(0.1, framePeriod / 64.0);
+		const double initialReserve = InitialUpdateSpinReserve(framePeriod);
+
+		if (lateness > threshold)
+		{
+			stableUpdateWaitMs = 0.0;
+			const double currentReserve = (std::max)(stableUpdateSpinMs, initialReserve);
+			const double increase = (std::max)(currentReserve / 2.0, lateness);
+			stableUpdateSpinMs = currentReserve + (std::min)(framePeriod - currentReserve, increase);
+			if (stableUpdateSpinMs != currentReserve)
+				TraceUpdateSpinReserve(stableUpdateSpinMs);
+			return;
+		}
+
+		if (stableUpdateSpinMs <= initialReserve)
+			return;
+
+		stableUpdateWaitMs += framePeriod;
+		if (stableUpdateWaitMs >= 1000.0)
+		{
+			stableUpdateWaitMs = 0.0;
+			stableUpdateSpinMs = initialReserve + (stableUpdateSpinMs - initialReserve) / 2.0;
+			TraceUpdateSpinReserve(stableUpdateSpinMs);
+		}
+	}
+
+	void SDLApplication::ResetStableUpdatePacing()
+	{
+
+		stableUpdateSpinMs = 0.0;
+		stableUpdateWaitMs = 0.0;
+		TraceUpdateSpinReserve(StableUpdateSpinReserve());
+	}
+
 	bool SDLApplication::SetMenu(const unsigned char *data, int length)
 	{
 
@@ -3569,7 +3665,8 @@ namespace lime
 				// The precision profile, and busy waiting asked for by name, spin up to the
 				// frame. So does a loop without a high-resolution timer, as before, since its
 				// waits end on a timer tick.
-				spin = frameTimer ? SPIN_MARGIN : (double)GetSleepGuardMs() + 1.0;
+				spin = (stableUpdatePacingMode == 2) ? StableUpdateSpinReserve()
+					: (frameTimer ? SPIN_MARGIN : (double)GetSleepGuardMs() + 1.0);
 				ms -= spin;
 			}
 			else if (!frameTimer)
@@ -3614,6 +3711,9 @@ namespace lime
 
 				if (input)
 					return WAIT_NONE;
+
+				if (stableUpdatePacingMode == 2)
+					ObserveStableUpdateWait(GetCurrentTimeMs());
 			}
 
 			if (poll)
@@ -3738,11 +3838,13 @@ namespace lime
 				if (CalibrateSleepGuardBefore(remaining))
 					continue;
 
-				Uint32 guardMs = GetSleepGuardMs();
-				if (remaining > (double)guardMs + 1.0)
+				const double spinReserve = (stableUpdatePacingMode == 2)
+					? StableUpdateSpinReserve()
+					: (double)GetSleepGuardMs() + 1.0;
+				if (remaining > spinReserve)
 				{
 
-					waitMs = (int)(remaining - (double)guardMs);
+					waitMs = (int)(remaining - spinReserve);
 					if (!resting && waitMs > 8)
 						waitMs = 8;
 				}
@@ -3811,6 +3913,10 @@ namespace lime
 
 				SDL_AtomicSet(&s_waitEventBlocking, 0);
 				System::GCExitBlocking();
+
+				if (stableUpdatePacingMode == 2)
+					ObserveStableUpdateWait(GetCurrentTimeMs());
+
 				return (result == 1) ? WAIT_EVENT : WAIT_PUMPED;
 			}
 #else

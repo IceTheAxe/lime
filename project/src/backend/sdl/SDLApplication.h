@@ -47,6 +47,7 @@ namespace lime {
 			virtual void SetFrameRate (double frameRate);
 			virtual void SetRenderFrameRate (double frameRate);
 			virtual void SetLockRender (bool split);
+			virtual void SetStableUpdatePacing (int mode);
 			virtual void SetIdleEvents (bool enabled);
 			virtual void SetIdleFrameRate (double frameRate);
 			virtual bool SetMenu (const unsigned char* data, int length);
@@ -84,6 +85,10 @@ namespace lime {
 			void UpdateWindowsHidden (bool apply);
 			void CalibrateSleepGuard (bool force = false);
 			bool CalibrateSleepGuardBefore (double remaining);
+			// The time to spin for before a frame, from the NF reserve, or 0 where it does not apply
+			double StableUpdateSpinReserve () const;
+			void ObserveStableUpdateWait (double now);
+			void ResetStableUpdatePacing ();
 			void DispatchFrame (double now, bool renderFrame = true);
 			void DispatchIdle (double remaining);
 			void DispatchRenderFrame (double now);
@@ -279,6 +284,11 @@ namespace lime {
 			SensorEvent sensorEvent;
 			bool schedulerUnthrottled;
 			double sleepGuardMs;
+			// NF port: 0 off, 1 the upstream fixed margin, 2 the adaptive reserve
+			int stableUpdatePacingMode;
+			// The reserve the adaptive mode spins for, and the time waited without it growing
+			double stableUpdateSpinMs;
+			double stableUpdateWaitMs;
 			// Unthrottled because each swap waits for the display
 			bool swapPaced;
 			// Swap paced, but the swaps were seen not to wait, so frames are timed until one does

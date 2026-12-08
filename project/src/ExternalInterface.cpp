@@ -2034,14 +2034,14 @@ namespace lime {
 	}
 
 
-	void lime_application_set_stable_update_pacing (value application, bool enabled) {
+	void lime_application_set_stable_update_pacing (value application, int mode) {
 		Application* app = (Application*)val_data (application);
-		app->SetStableUpdatePacing (enabled);
+		app->SetStableUpdatePacing (mode);
 	}
 
-	HL_PRIM void HL_NAME(hl_application_set_stable_update_pacing) (HL_CFFIPointer* application, bool enabled) {
+	HL_PRIM void HL_NAME(hl_application_set_stable_update_pacing) (HL_CFFIPointer* application, int mode) {
 		Application* app = (Application*)application->ptr;
-		app->SetStableUpdatePacing (enabled);
+		app->SetStableUpdatePacing (mode);
 	}
 
 	bool lime_application_update (value application) {

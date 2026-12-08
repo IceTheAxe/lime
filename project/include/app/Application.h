@@ -29,7 +29,9 @@ namespace lime {
 			// independent render tick ignore both.
 			virtual void SetRenderFrameRate (double frameRate) {}
 			virtual void SetLockRender (bool split) {}
-			virtual void SetStableUpdatePacing (bool enabled) {};
+			// NF port: 0 keeps the wait from spinning, 1 spins the upstream fixed margin before a
+			// frame, 2 spins the NF reserve, which grows when a wait ends late and shrinks back
+			virtual void SetStableUpdatePacing (int mode) {};
 			virtual void SetBackgroundFrameRate (double frameRate) {}
 			virtual void SetIdleEvents (bool enabled) {}
 			virtual void SetIdleFrameRate (double frameRate) {}

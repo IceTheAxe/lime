@@ -273,7 +273,7 @@ class NativeCFFI
 	@:cffi private static function lime_application_set_split_update(handle:Dynamic, value:Bool):Void;
 
 	#if (android || windows || linux || mac)
-	@:cffi private static function lime_application_set_stable_update_pacing(handle:Dynamic, value:Bool):Void;
+	@:cffi private static function lime_application_set_stable_update_pacing(handle:Dynamic, mode:Int):Void;
 	#end
 	@:cffi private static function lime_application_set_background_frame_rate(handle:Dynamic, value:Float):Void;
 
@@ -1370,8 +1370,8 @@ class NativeCFFI
 	private static var lime_application_set_split_update = new cpp.Callable<cpp.Object->Bool->cpp.Void>(cpp.Prime._loadPrime("lime",
 		"lime_application_set_split_update", "obv", false));
 	#if (android || windows || linux || mac)
-	private static var lime_application_set_stable_update_pacing = new cpp.Callable<cpp.Object->Bool->cpp.Void>(cpp.Prime._loadPrime("lime",
-		"lime_application_set_stable_update_pacing", "obv", false));
+	private static var lime_application_set_stable_update_pacing = new cpp.Callable<cpp.Object->Int->cpp.Void>(cpp.Prime._loadPrime("lime",
+		"lime_application_set_stable_update_pacing", "oiv", false));
 	#end
 	private static var lime_application_set_background_frame_rate = new cpp.Callable<cpp.Object->Float->cpp.Void>(cpp.Prime._loadPrime("lime",
 		"lime_application_set_background_frame_rate", "odv", false));
@@ -2784,7 +2784,7 @@ class NativeCFFI
 
 	#if (android || windows || linux || mac)
 	@:hlNative("lime", "hl_application_set_stable_update_pacing") private static function lime_application_set_stable_update_pacing(
-		handle:CFFIPointer, value:Bool):Void {}
+		handle:CFFIPointer, mode:Int):Void {}
 	#end
 
 	@:hlNative("lime", "hl_application_set_background_frame_rate") private static function lime_application_set_background_frame_rate(handle:CFFIPointer,

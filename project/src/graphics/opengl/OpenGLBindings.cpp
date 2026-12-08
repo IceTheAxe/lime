@@ -9478,12 +9478,8 @@ namespace lime {
 
 	HL_PRIM bool HL_NAME(hl_gl_unmap_buffer) (int target) {
 
-		#ifdef LIME_GLES3_API
-		if (OpenGLBindings::renderThread && OpenGLBindings::isMultiThreaded) {
-			return OpenGLBindings::renderThread->RunCommandAndWait<bool>(__func__, [=] () {
-				return glUnmapBuffer (target);
-			}
-		}
+		#if defined (LIME_GLES3_API) || !defined (LIME_GLES)
+		if (glUnmapBuffer) return glUnmapBuffer (target);
 		#endif
 		return false;
 

@@ -4828,7 +4828,7 @@ namespace lime {
 
 		if (OpenGLBindings::renderThread && OpenGLBindings::isMultiThreaded) {
 			OpenGLBindings::renderThread->RunCommandAndWait<void>(__func__, [=] () {
-				glGetBufferSubData (target, (GLintptr)DataPointerToAddress (offset), size, (void*)DataPointerToAddress (data));
+				GetBufferSubData (target, offset, size, data);
 			});
 		} else {
 			GetBufferSubData (target, offset, size, data);

@@ -200,7 +200,7 @@ jobs:
           git config --global user.name "lime-ci-bot"
           git config --global user.email "lime-ci-bot@users.noreply.github.com"
           LIB_TREE="$RUNNER_TEMP/lime-lib-tree"
-          if git ls-remote --exit-code --heads origin nf-haxelib >/dev/null 2>&1; then
+          if git -C source ls-remote --exit-code --heads origin nf-haxelib >/dev/null 2>&1; then
             git -C source fetch --depth=1 origin nf-haxelib
             git -C source worktree add --detach "$LIB_TREE" FETCH_HEAD
           else

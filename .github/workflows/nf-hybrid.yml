@@ -33,16 +33,16 @@ jobs:
             ndll: Linux64
             command: lime rebuild linux -64 -release -nocolor -verbose -nocffi
           - target: mac
-            os: macos-latest
+            # As in the full CI, the arm64 build is cross-compiled on an Intel runner: the
+            # arm64 runners are heavily contended and often not acquired at all.
+            os: macos-15-intel
             ndll: MacArm64
             command: lime rebuild mac -release -arm64 -nocolor -verbose -nocffi
           - target: android
-            os: macos-latest
+            os: macos-15-intel
             ndll: Android
             command: lime rebuild android -release -nocolor -verbose -nocffi -eval
           - target: ios
-            # The arm64 runners are heavily contended; the Intel ones are the same Xcode
-            # cross build and, as in the full CI, easier to get.
             os: macos-15-intel
             ndll: iPhone
             command: lime rebuild ios -clean -release -verbose -nocolor -eval

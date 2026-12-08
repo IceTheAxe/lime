@@ -139,3 +139,77 @@ jobs:
           name: NF-Lime-${{ matrix.target }}-NDLL
           path: ndll/${{ matrix.ndll }}/
           if-no-files-found: error
+
+  publish-library:
+    name: Publish NF lime library branch
+    needs: [rebuild]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/NF-Lime-8.4.0-sync' && needs.rebuild.result == 'success' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: source
+          submodules: true
+          fetch-depth: 1
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: NF-Lime-windows-NDLL
+          path: source/ndll/Windows64/
+      - uses: actions/download-artifact@v8
+        with:
+          name: NF-Lime-linux-NDLL
+          path: source/ndll/Linux64/
+      - uses: actions/download-artifact@v8
+        with:
+          name: NF-Lime-mac-NDLL
+          path: source/ndll/MacArm64/
+      - uses: actions/download-artifact@v8
+        with:
+          name: NF-Lime-android-NDLL
+          path: source/ndll/Android/
+      - uses: actions/download-artifact@v8
+        with:
+          name: NF-Lime-ios-NDLL
+          path: source/ndll/iPhone/
+
+      - name: Copy template headers from submodules
+        working-directory: source
+        run: |
+          set -e
+          cp project/lib/hashlink/other/osx/entitlements.xml templates/bin/hl/entitlements.xml
+          mkdir -p templates/bin/hl/include
+          cp project/lib/hashlink/src/hlc.h templates/bin/hl/include/hlc.h
+          cp project/lib/hashlink/src/hl.h templates/bin/hl/include/hl.h
+          cp project/lib/hashlink/src/hlc_main.c templates/bin/hl/include/hlc_main.c
+          mkdir -p templates/mbedtls/include templates/mbedtls/config
+          cp -R project/lib/mbedtls/include/. templates/mbedtls/include/
+          cp project/lib/custom/mbedtls/*.h templates/mbedtls/config/
+
+      - name: Package and push nf-haxelib
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -e
+          git config --global user.name "lime-ci-bot"
+          git config --global user.email "lime-ci-bot@users.noreply.github.com"
+          LIB_TREE="$RUNNER_TEMP/lime-lib-tree"
+          if git ls-remote --exit-code --heads origin nf-haxelib >/dev/null 2>&1; then
+            git -C source fetch --depth=1 origin nf-haxelib
+            git -C source worktree add --detach "$LIB_TREE" FETCH_HEAD
+          else
+            git -C source worktree add --detach "$LIB_TREE"
+            git -C "$LIB_TREE" switch --orphan nf-haxelib
+          fi
+          rsync -a --delete --exclude '.git' --exclude '.github' --exclude 'project' "$GITHUB_WORKSPACE/source/" "$LIB_TREE/"
+          cd "$LIB_TREE"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "nf-haxelib already up to date (CI run $RUN_ID)"
+          else
+            git commit -m "lime 8.4.0 hybrid $SOURCE_SHA (CI run $RUN_ID)"
+            git push origin HEAD:nf-haxelib
+          fi

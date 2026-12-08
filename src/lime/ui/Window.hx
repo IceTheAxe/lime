@@ -92,7 +92,17 @@ class Window
 	**/
 	public var displayMode(get, set):DisplayMode;
 	public var lockRender(get, set):Bool;
-	public var stableUpdatePacing(get, set):Bool;
+
+	/**
+		How the wait before a frame keeps its time.
+
+		`0` leaves it to the main loop profile, `1` spins the fixed margin the runtime uses
+		before a frame, and `2` spins a reserve that grows when a wait ends late and shrinks
+		back while the waits keep ending on time.
+
+		Off macOS and Android, where the wait is one sleep, only `0` and `1` differ.
+	**/
+	public var stableUpdatePacing(get, set):Int;
 
 	/**
 		Whether the window takes drags from other windows and applications,
@@ -460,7 +470,7 @@ class Window
 	@:noCompletion private var __borderless:Bool;
 	@:noCompletion private var __drawFrameRate:Int;
 	@:noCompletion private var __lockRender:Bool = false;
-	@:noCompletion private var __stableUpdatePacing:Bool = false;
+	@:noCompletion private var __stableUpdatePacing:Int = 0;
 	@:noCompletion private var __fullscreen:Bool;
 	@:noCompletion private var __height:Int;
 	@:noCompletion private var __hidden:Bool;
@@ -3187,17 +3197,17 @@ class Window
 		return __lockRender = value;
 	}
 
-	@:noCompletion private inline function get_stableUpdatePacing():Bool
+	@:noCompletion private inline function get_stableUpdatePacing():Int
 	{
 		return __stableUpdatePacing;
 	}
 
-	@:noCompletion private function set_stableUpdatePacing(value:Bool):Bool
+	@:noCompletion private function set_stableUpdatePacing(value:Int):Int
 	{
 		#if (!air && !flash && !(js && html5) && (android || windows || linux || mac))
 		return __stableUpdatePacing = __backend.setStableUpdatePacing(value);
 		#else
-		return false;
+		return 0;
 		#end
 	}
 

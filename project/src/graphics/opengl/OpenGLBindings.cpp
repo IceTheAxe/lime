@@ -3677,9 +3677,7 @@ namespace lime {
 
 			dataCopy[i] = val_int (val_array_i (buffers, i));
 
-			for (int i = 0; i < size; i++) {
-				dataCopy[i] = val_int (val_array_i (buffers, i));
-			}
+		}
 
 		if (OpenGLBindings::renderThread && OpenGLBindings::isMultiThreaded) {
 			QueueGLBuffer (std::move (dataCopy), [=] (const GLenum* dataCopy) {
@@ -3707,7 +3705,6 @@ namespace lime {
 		} else {
 			GLsizei size = buffers->size;
 			glDrawBuffers (size, (GLenum*)hl_aptr (buffers, int));
-		}
 		}
 		#endif
 

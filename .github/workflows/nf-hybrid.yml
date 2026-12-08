@@ -220,6 +220,17 @@ jobs:
             git -C "$LIB_TREE" switch --orphan nf-haxelib
           fi
           rsync -a --delete --exclude '.git' --exclude '.github' --exclude 'project' "$GITHUB_WORKSPACE/source/" "$LIB_TREE/"
+
+          # 各平台的 ndll 单独确认一遍：它们是从 artifact 解出来的，rsync 的
+          # --delete 语义下不能只依赖一次全树同步。
+          for platform in Windows Windows64 Linux Linux64 Mac Mac64 MacArm64 Android iPhone; do
+            from="$GITHUB_WORKSPACE/source/ndll/$platform"
+            [ -d "$from" ] || continue
+            mkdir -p "$LIB_TREE/ndll/$platform"
+            cp -a "$from/." "$LIB_TREE/ndll/$platform/"
+            echo "ndll/$platform: $(ls "$LIB_TREE/ndll/$platform" | tr '\n' ' ')"
+          done
+
           cd "$LIB_TREE"
           git add -A
           if git diff --cached --quiet; then

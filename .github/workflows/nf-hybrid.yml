@@ -233,6 +233,9 @@ jobs:
 
           cd "$LIB_TREE"
           git add -A
+          # 根 .gitignore 忽略 ndll/*/lime* 等构建产物，库分支里的 ndll 是刻意提交的，
+          # 必须强制加，否则 artifact 解出来的原生库一个都进不了提交。
+          git add -f ndll
           if git diff --cached --quiet; then
             echo "nf-haxelib already up to date (CI run $RUN_ID)"
           else

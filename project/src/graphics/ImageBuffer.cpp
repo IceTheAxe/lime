@@ -121,13 +121,13 @@ namespace lime {
 
 		if (!this->data) {
 
-			//this->data = new ArrayBufferView (height * stride);
-
-		} else {
-
-			this->data->Resize (height * stride);
+			// A buffer made from no value, as the scaled decoder's is, has no pixels
+			// of its own yet: make the view before it can be given any.
+			this->data = new ArrayBufferView (alloc_null ());
 
 		}
+
+		this->data->Resize (height * stride);
 
 	}
 

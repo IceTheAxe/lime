@@ -61,7 +61,7 @@ All changes:
 - Added `VulkanRenderContext` and Haxe Vulkan bindings for instance, device, swapchain, command, descriptor, memory, and pipeline helpers.
 - Added Vulkan bootstrap logging, error details, MSAA resolve support, mapped memory helpers, and descriptor helpers.
 - Added the `vulkan` define, which makes Vulkan the default for windows that name no context type, and the `no-vulkan` define to build without Vulkan. Where Vulkan is not available, the window uses OpenGL.
-- Added the `software-gl` define, which falls back to OpenGL drawn in software, before Cairo, on Windows, macOS and Linux. Set `LIME_SOFTWARE_GL=1` to test it. OpenGL contexts drawn in software report `attributes.hardware` as `false`.
+- Added the `software-gl` define, which falls back to OpenGL drawn in software, before Cairo, on Windows, macOS and Linux. Set `LIME_SOFTWARE_GL=1` to test it. OpenGL contexts drawn in software report `attributes.hardware` as `false`. On Windows, `software-gl-on-demand` leaves out the two Mesa libraries, for an application that fetches them into its `mesa` folder when a machine needs them.
 - Added the `angle` define on macOS, where ANGLE gives an OpenGL ES 3.0 context on Metal in place of Apple's deprecated OpenGL. ANGLE comes from the `lime-angle` haxelib, for Apple silicon and Intel Macs, and needs macOS 13 or later. Its libraries go in the application bundle's `Contents/Frameworks`, as the tools now copy a `.dylib` dependency in an `ndll/Mac64` or `ndll/MacArm64` folder for the build's architecture there.
 - Added `<config:android vulkan-required="false" />` to let Vulkan applications install on devices without Vulkan, and `<config:android vulkan-version="..." />`.
 - Added configurable application frame timing with `FrameProfile`, `FrameOptions`, `VSyncMode`, busy-wait, time precision, and uncap controls.
@@ -120,6 +120,7 @@ All changes:
 - Added `GL.bindVertexBuffer()`, `vertexAttribFormat()`, `vertexAttribIFormat()`, `vertexAttribLFormat()`, `vertexAttribBinding()` and `vertexBindingDivisor()` for desktop OpenGL 4.3 and `ARB_vertex_attrib_binding` on Windows and Linux. They do nothing where the context doesn't have them (#2206).
 - Added `GL.pointSize()` for desktop OpenGL, the size of points drawn while `VERTEX_PROGRAM_POINT_SIZE` is disabled (#1211).
 - Added `GL.polygonMode()`, for wireframes on desktop OpenGL, with `GL.supportsPolygonMode` and the `POINT`, `LINE`, `FILL` and `POLYGON_MODE` constants.
+- Added a size in bytes to `bufferData()` in `WebGLRenderContext` and `WebGL2RenderContext` on native targets, as in WebGL, through the new `GLBufferDataSource` type, so `bufferData(target, size, usage)` makes an empty buffer on every target. Its contents are undefined until they are written, where WebGL fills it with zeros.
 - Added an `endian` argument to `Image.getPixels()`, as `setPixels()` has, so pixels can be read in the order `setPixels()` writes them back.
 - Added GIF decoding to `Image.fromBytes()`, `Image.fromFile()` and image assets on native targets, which decoded only PNG and JPEG there. The first frame is decoded, as Flash's `Loader` shows a GIF, with what it doesn't cover left transparent.
 - Added `Image.willReadFrequently`, which on HTML5 gives the image's canvas the option of that name, so reading its pixels with `getPixel()`, `getPixels()` or `copyPixels()` is much faster and drawing the canvas slower. Set on an image that has a canvas, it makes the canvas again with the same pixels. Other targets keep an image's pixels in memory already, so it stays `false` there (#1994).
@@ -160,7 +161,7 @@ All changes:
 - Added `LocalServer` and `LocalSocket` on HTML5, between pages of the same origin, with `BroadcastChannel`.
 - Added `WebView`, a web page in a window on Windows, Linux, macOS, iOS, Android, AIR and in browsers, through the new StageWebView dependency. The `no-webview` define leaves the webview engine out of native and Android applications.
 - Added a `FocusDirection` to `WebView.focus()`, to enter the page at its first or last element, as tabbing does. `focus()` no longer enters it at the last element on Windows.
-- Added `WebSocket` and `WebSocketServer` for `ws://` and `wss://` clients and servers, through the new wsproto dependency, which CrossByte's WebSocket also runs on. Native targets need Haxe 4 for them.
+- Added `WebSocket` and `WebSocketServer` for `ws://` and `wss://` clients and servers, through the new wsproto dependency. Native targets need Haxe 4 for them.
 - Added `WebSocketError.CERTIFICATE_REJECTED`, dispatched on native targets when a `wss://` server's certificate does not verify.
 - Added `WebSocket.pong()`, to send a pong the other end didn't ask for, as a heartbeat in one direction, and `WebSocket.onPong`, dispatched for each pong the other end sends, with its data: its answer to a ping, or a pong of its own. Both are for native targets: in a browser, `pong()` does nothing and `onPong` is not dispatched (#2759).
 - Added `AL.getSourcedvSOFT()` for OpenAL Soft's source latency extension.
@@ -206,6 +207,7 @@ All changes:
 - Changed the default Android target SDK to 36, which Google Play requires, with Android Gradle plugin 8.9.1 and Gradle 8.11.1. On Android 16, the back gesture and back key still reach the application as `APP_CONTROL_BACK`, and an Android application is a game by default (`android:appCategory="game"`), so it keeps its orientation on large screens.
 - Changed icons the tools scale down from larger images to average the pixels each one covers, rather than read four of them, so small icons come out smooth.
 - Added support for Android Gradle plugin 9 and Gradle 9, which removed `applicationVariants` and Groovy's SwingBuilder.
+- Changed Android builds to let Gradle use up to 2 GB of memory, where its default of 512 MB ran out packaging the native libraries of a large debug build. `<gradle-properties org.gradle.jvmargs="..." />` in `<config:android>` still sets another limit.
 - Changed native HTTP requests to look up names on a thread of their own on every platform.
 - Changed native HTTPS requests to check the server's certificate, against the system's trusted certificates (Mozilla's on iOS and tvOS). Set `HTTPRequest.verifyCertificates` to `false`, or define `lime-insecure-https`, for servers with self-signed certificates.
 - Changed static builds to use Lime's own mbedTLS rather than the one bundled with hxcpp.
@@ -279,6 +281,7 @@ All changes:
 - Fixed `ALC.makeContextCurrent(null)` on Neko and C++, which kept the context that was current where it should leave none (#2754).
 - Fixed `AL.genBuffers()` and `AL.genSources()` giving null on Neko and C++ when no context is current, where HashLink gave an empty array (#2751).
 - Fixed `AL.isExtensionPresent()` giving false for every name where OpenAL is not OpenAL Soft: on iOS, tvOS, WebAssembly and `-static` desktop builds (#2753).
+- Fixed WebAssembly builds with `-D scriptable`, which lets cppia scripts call compiled code, failing to compile, as Haxe gave `HTTPRequest`'s fetch callbacks cppia wrappers that don't compile (#2786).
 - Fixed `AudioSource.currentTime` of a sound that is not streamed reading twice the time it had played, and a seek landing at half the time set, for 16-bit sound on MojoAL, which `-static` desktop, Switch and WinRT builds use (#2756).
 - Fixed `ALC.closeDevice()` forgetting a device OpenAL refused to close, as MojoAL does one with a buffer still on it, so the device of its context was then one Lime didn't know (#2755).
 - Fixed `Font.decompose()`, `getGlyphs()` and `getGlyphMetrics()`, and on HashLink the glyph renders and a HarfBuzz buffer's glyph infos and positions, reading a font or buffer that a collection inside the call had freed, when nothing else held it, as in `Font.fromFile(path).decompose()` (#2758).
@@ -359,6 +362,8 @@ All changes:
 - Fixed `Image.floodFill()` not filling a lone pixel, reading a start point outside the image, and filling past an image that is part of a larger buffer.
 - Fixed `Image.threshold()` comparing the masked pixel with the whole threshold, and comparing colours byte by byte rather than as ARGB numbers.
 - Fixed `ImageDataUtil.gaussianBlur()` ignoring its strength, so OpenFL's glows and drop shadows drawn in software came out as the same faint halo whatever their strength.
+- Fixed `ImageDataUtil.gaussianBlur()` with a source rectangle larger than the image writing past the image's pixels, as OpenFL's `BitmapData.applyFilter()` can, blurring an image one pixel tall with the row after it, and blurring a rectangle of no size. As in Flash, it blurs the part of the rectangle inside both images.
+- Fixed `ImageDataUtil.gaussianBlur()` of an ARGB32 image taking its blue as its alpha.
 - Fixed writing a premultiplied colour changing the caller's colour, and native code premultiplying with different rounding.
 - Fixed `ARGB.readUInt8()` reading some formats' bytes into the wrong channels.
 - Fixed `ImageBuffer.clone()` on Flash sharing the original's pixel data.
@@ -452,6 +457,7 @@ All changes:
 - Fixed a `once` listener that adds itself again while it runs being called again in the same dispatch.
 - Fixed a `ThreadPool` job canceled while it waited on the threads' queue still running, and a main thread job canceled by its own output holding up the next one.
 - Fixed a canceled `BackgroundWorker` run being heard as the next run, as runs shared their messages and canceled flag.
+- Fixed `BackgroundWorker.run()` throwing "Threads are not supported on Emscripten" on WebAssembly. There it does the work on the calling thread, as on HTML5 and as a `ThreadPool` job does (#2787).
 - Fixed removing the default asset library leaving what it cached under its bare IDs, a load started before `unload()` going on reporting to the library, so it didn't load again, and an asset a packed library doesn't hold whole, or that doesn't decompress, not failing its load.
 - Fixed the page keeping every message its HTML5 workers send after `onMessage` heard them, the HTML5 cursor setters throwing on a window with no element, and an HTML5 frame rate within 2 ms of a faster display's refresh not being capped.
 - Fixed the tools' version conditions not ordering pre-release versions as semver does and not ignoring build metadata, the application title not being escaped in Apple Info.plist files and Xcode projects, and a haxelib given a path of its own leaving out its dependencies' class paths.
@@ -485,6 +491,10 @@ All changes:
 - Fixed `getBufferSubData()` reading nothing on OpenGL ES 3 contexts, as on iOS and with `angle`, which now read the buffer through a mapping, as WebGL 2 does over OpenGL ES.
 - Fixed texture frames from `VideoDecoder` on Windows losing the frame at which Direct3D couldn't convert them and decoding went on in memory, the first frame where Direct3D runs in software, as on Microsoft's Basic Render Driver.
 - Fixed a thread spinning forever in Cairo on macOS, Linux, Android, iOS and tvOS when two threads made the application's first image surfaces at the same moment, as Cairo was built there without atomic operations.
+- Fixed `FileDialog` dialogs opened while another is open corrupting each other's paths and memory, as tinyfiledialogs keeps them in the same buffers. A dialog now opens once the one before it closes.
+- Fixed `AudioBuffer.readSamples()` of streamed buffers on two threads at once corrupting the list of open readers, so that reads failed or ended the application, and a read closing a reader another thread was decoding with.
+- Fixed `lime create project` from a haxelib install making a project that doesn't build, as the template's empty `Assets` folder wasn't in the package, and `lime create extension` leaving out the template's `.gitignore`.
+- Fixed a `Timer` made on another thread on native targets never running, or stopping the main thread on HashLink, as threads changed the list of running timers at once (#2628).
 
 8.3.2 (05/13/2026)
 ------------------

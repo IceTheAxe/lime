@@ -14,6 +14,13 @@ namespace lime {
 	// Blocking calls nest, such as opening a file while a video opens, but
 	// hxcpp tracks one level, so only the outermost pair reaches it
 	static thread_local int gcBlockingDepth = 0;
+	// 只有真正由本层进入 free zone 时才需要退出。
+	// 外层已经有 hxcpp 的 AutoGCFreeZone 占着时（例如 lime_image_load_file 调
+	// PNG::Decode 的那条链），gc_enter_blocking() → hx::EnterGCFreeZone() 不会检查现场，
+	// 内层这一对 Exit 会把外层的状态一起关掉；外层析构再 ExitGCFreeZone 就命中
+	// CriticalGCError("GCFree Zone mismatch") → SIGTRAP（iOS 上表现为点开即闪退）。
+	// 用 try 版本记录"这次是不是我进去的"，没进去就绝不退出。
+	static thread_local bool gcBlockingEntered = false;
 
 
 	// Both collectors wait for every thread they know of to stop, unless it
@@ -31,7 +38,7 @@ namespace lime {
 			}
 			#endif
 
-			gc_enter_blocking ();
+			gcBlockingEntered = gc_try_blocking ();
 
 		}
 
@@ -51,7 +58,8 @@ namespace lime {
 			}
 			#endif
 
-			gc_exit_blocking ();
+			if (gcBlockingEntered) gc_try_unblocking ();
+			gcBlockingEntered = false;
 
 		}
 

@@ -1670,6 +1670,7 @@ jobs:
         # 10 minutes was too tight on a cold MSVC/x64 run: the job uploads its
         # ndll first, but the timeout still marks the job failed and skips
         # package-haxelib (and therefore publish-haxelib-branch).
+        # (upstream now also uses 20 minutes; the whole suite takes about ten minutes)
         timeout-minutes: 20
         env:
           ALSOFT_DRIVERS: "null"

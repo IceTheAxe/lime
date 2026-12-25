@@ -13,7 +13,7 @@ Highlights:
 - Video: `VideoSource` and `VideoDecoder` play video on Windows, macOS, iOS, Android, Linux and HTML5, into a texture or into pixels, with HDR tone mapping, gapless loops and network streams.
 - Audio: SDL_sound decoding and streaming, including sounds that play from a URL as they download, choosing and following output devices, `AudioInput` for the microphone and `CameraInput` for the camera.
 - Windows and input: native menu bars, context menus, tray icons and the macOS Dock (`Menu`, `TrayIcon`, `DockIcon`), `WebView`, drag and drop, transparent and always-on-top windows, custom cursors, and gamepad motion sensors, touchpads and trigger rumble.
-- The on-screen keyboard: `Window.screenKeyboardShown`, `screenKeyboardRect`, `onScreenKeyboardShow` and `onScreenKeyboardHide` on Android, iOS and HTML5, and a keyboard for text input in HTML5 applications in Android's System WebView, as in in-app browsers.
+- The on-screen keyboard: `Window.screenKeyboardShown`, `screenKeyboardRect`, `onScreenKeyboardShow` and `onScreenKeyboardHide` on Android, iOS and HTML5, `Window.textInputType` for passwords and e-mail addresses, and a keyboard for text input in HTML5 applications in Android's System WebView, as in in-app browsers.
 - Networking: `WebSocket` and `WebSocketServer` for `ws://` and `wss://`, `LocalSocket` and `LocalServer` between processes, `NetworkInterface`, and HTTPS requests that check the server's certificate.
 - Device and system: `Geolocation` on Android, iOS, macOS and HTML5, and `SecureStorage`, values the system encrypts in its keychain or keystore, as AIR's `EncryptedLocalStore`.
 - Files, text and the clipboard: clipboard formats for HTML, images and file lists, installed fonts with `Font.fromSystem()`, variable fonts, `StorageVolume`, `System.moveToTrash()`, and GIF decoding on native targets.
@@ -25,6 +25,8 @@ Changes in behavior:
 - Every application now has Lime's new haxelib dependencies on its class path, native-desktop, native-ipc, StageWebView and wsproto, which add the top-level packages `desktop` (native-desktop), `stagewebview` and `webview` (StageWebView) and `wsproto`; native-ipc adds none. With an OpenFL before 9.7, StageWebView's macro also adds `openfl.media.StageWebView`, `openfl.events.LocationChangeEvent` and `openfl.events.WebViewDrawEvent`. Haxelib installs them with Lime; rename a module of your own that has the same path as one of theirs.
 - `lime setup` installs libhxcpp and points the `hxcpp` haxelib at it, for every project on the machine. Run `haxelib run libhxcpp off` to go back to stock hxcpp.
 - Native HTTPS requests check the server's certificate. Set `HTTPRequest.verifyCertificates` to `false`, or define `lime-insecure-https`, for servers with self-signed certificates.
+- `HTTPRequest` sends a `Content-Type` header given in its `headers`, where it sent the type every request starts with instead. Take the header out where the server counted on that type.
+- The total of a native `HTTPRequest`'s progress is 0 until the length of the response is known, also after an upload, whose size it kept. Allow for 0 before dividing by it.
 - `allowHighDPI` on Windows draws at each display's own resolution, rather than stretched from 96 DPI. Size what you draw by `Window.scale`, or turn `allowHighDPI` off to keep the old size.
 - `Window.scale` follows changes to the display scale. Projects on OpenFL 9.5.2 or earlier keep the scale a window was created with; define `lime_disable_window_scale_change` to keep it elsewhere.
 - Native desktop applications update and render at no more than 30 frames a second while every window is minimised or hidden. Set `FrameOptions.backgroundFrameRate`, or `<window background-fps="0" />`, to keep the full rate.
@@ -41,6 +43,9 @@ Changes in behavior:
 - OpenAL Soft's HRTF is off by default. Set `hrtf` in an `alsoft.ini` or `alsoft.conf` to turn it on.
 - The native libraries build zlib-ng in place of zlib, which compresses to different bytes at the same level. Compare decompressed data, not compressed bytes.
 - `Image.getPixels()` gives only the part of the rectangle inside the image. Read the result by the rectangle's intersection with the image.
+- `ImageDataUtil.gaussianBlur()` keeps the brightness of translucent colors, where it raised it, so OpenFL's `BlurFilter` is darker at soft edges when it is drawn in software. Adjust a blur that was tuned by eye to the brighter colors.
+- `DataView` reads and writes floats in big-endian order when `littleEndian` is `false`, where every target but HTML5 used little-endian. Read floats an earlier version wrote that way with `littleEndian` set to `true`.
+- A typed array made from a `BytePointer` starts where it points, where it started at or near the first byte, and throws for a position that isn't a multiple of the element's size. Drop any offset added to make up for it.
 - `System.openURL()` on desktop targets opens only `http`, `https` and `mailto` URLs. Open other schemes with the platform's own tools.
 - `CURL.perform()` hands the body to the write function as it arrives, where it held all of it until the transfer ended. Append each piece rather than taking the first as the whole body.
 - `ColorMatrix.concat()` multiplies the two matrices, where 8.3.2 added their multipliers and ignored the second's offsets. Build the summed matrix yourself where that was relied on.
@@ -141,6 +146,7 @@ All changes:
 - Added `Window.appearance` and `Window.effectiveAppearance` to prefer light or dark window decorations.
 - Added `Window.onDisplayScaleChange`.
 - Added `Window.screenKeyboardShown`, `Window.screenKeyboardRect`, `onScreenKeyboardShow` and `onScreenKeyboardHide`, which report the keyboard that text input shows on the screen and the area of the window it covers, on Android, iOS and HTML5, and `Window.supportsScreenKeyboard`, for OpenFL's soft keyboard events and `Stage.softKeyboardRect`.
+- Added `Window.textInputType`, which tells the keyboard on the screen that a password or an e-mail address is being typed, so it offers no words for a password, nor learns it, and `Window.textInputReturnKey`, what its return key says, on Android, iOS and HTML5.
 - Added `Display.onConnect`, `Display.onDisconnect`, and `Display.onMove`.
 - Added `WindowAttributes.display`, to open a window centered on a chosen display, which `<window display="1" />` in project.xml now sets, and `WindowAttributes.displayMode`, to open a window in exclusive fullscreen at a display mode.
 - Added `Window.minimizeOnFocusLoss`, to keep a window in exclusive fullscreen while another window has focus.
@@ -379,6 +385,7 @@ All changes:
 - Fixed `Matrix4.appendRotation()` and `prependRotation()` not turning about the pivot point, and `pointAt()`, `deltaTransformVector()` and `interpolate()` not doing what Flash's `Matrix3D` does.
 - Fixed `Vector4.angleBetween()` giving NaN for parallel and opposite vectors.
 - Fixed typed arrays on native targets throwing when made from another type, copying past the view, writing `set()` at the wrong offset, and taking `subarray()` indices outside the view, and `UInt8ClampedArray` not clamping negative values to 0 on every CPU. Element access outside a view is ignored in debug builds.
+- Fixed `DataView`'s `getFloat32()`, `getFloat64()`, `setFloat32()` and `setFloat64()` using little-endian order with `littleEndian` set to `false`, on every target but HTML5. Floats an earlier version wrote that way are little-endian, so read them with `littleEndian` set to `true`.
 - Fixed the `WebGL2RenderContext` overloads that take `srcOffset`, `srcLength` or `length` counting bytes rather than elements on native targets.
 - Fixed `GL.getUniform()` on native targets reading another uniform, or with the wrong type, where the driver's locations differ from the indices.
 - Fixed `GL.getActiveAttrib()` and `GL.getActiveUniform()` on native targets sizing the name's buffer from a GL constant rather than the longest name the program has, and leaking the name on HashLink.
@@ -463,6 +470,13 @@ All changes:
 - Fixed a canceled `BackgroundWorker` run being heard as the next run, as runs shared their messages and canceled flag.
 - Fixed `BackgroundWorker.run()` throwing "Threads are not supported on Emscripten" on WebAssembly. There it does the work on the calling thread, as on HTML5 and as a `ThreadPool` job does (#2787).
 - Fixed removing the default asset library leaving what it cached under its bare IDs, a load started before `unload()` going on reporting to the library, so it didn't load again, and an asset a packed library doesn't hold whole, or that doesn't decompress, not failing its load.
+- Fixed `AssetLibrary.unload()` dropping the classes of embedded assets on Haxe 3, so an asset library couldn't give them once it was loaded again.
+- Fixed an application started from a network share on Windows, such as `\\server\apps`, not finding its assets.
+- Fixed addresses in asset manifests losing the `//` in their query, `file:///` losing a slash, and `..` removing the host.
+- Fixed an asset library loaded from an address with a `/` in its query, or from a `.bundle` address with any query, looking for its assets in the wrong folder.
+- Fixed `AssetLibrary.fromManifest()` changing the paths of sounds in the manifest it was given, so a second library made from it didn't find them.
+- Fixed `loadBytes()` failing for a text asset of an asset bundle, and `getBytes()` crashing for one whose file isn't in the bundle.
+- Fixed a change to a library that `Assets.loadLibrary()` loaded leaving its old assets in the cache, and still being reported by `Assets.onChange` once the library was unloaded.
 - Fixed the page keeping every message its HTML5 workers send after `onMessage` heard them, the HTML5 cursor setters throwing on a window with no element, and an HTML5 frame rate within 2 ms of a faster display's refresh not being capped.
 - Fixed the tools' version conditions not ordering pre-release versions as semver does and not ignoring build metadata, the application title not being escaped in Apple Info.plist files and Xcode projects, and a haxelib given a path of its own leaving out its dependencies' class paths.
 - Fixed tvOS builds setting `get-task-allow`, which belongs to the provisioning profile, having no privacy manifest, and mixing arm64 simulator libraries with device ones, as iOS builds don't.
@@ -499,6 +513,60 @@ All changes:
 - Fixed `AudioBuffer.readSamples()` of streamed buffers on two threads at once corrupting the list of open readers, so that reads failed or ended the application, and a read closing a reader another thread was decoding with.
 - Fixed `lime create project` from a haxelib install making a project that doesn't build, as the template's empty `Assets` folder wasn't in the package, and `lime create extension` leaving out the template's `.gitignore`.
 - Fixed a `Timer` made on another thread on native targets never running, or stopping the main thread on HashLink, as threads changed the list of running timers at once (#2628).
+- Fixed `new PlatformTarget()` crashing without a project, though its arguments are optional.
+- Fixed the first update after a project's own copy of one of Lime's templates, such as `index.html`, was taken out of project.xml deleting the file that Lime's template had just written.
+- Fixed assets taken out of a project staying in the application on macOS, iOS, tvOS and Android until the output folder was cleaned.
+- Fixed a system environment variable named after a target, such as `android`, still making `if="android"` hold in builds for other targets.
+- Fixed a system environment variable that a project removes with `<unset>` still reaching its templates.
+- Fixed `setenv()` in HXP projects not replacing a variable the system had already set in what the platform and its templates read, such as `ANDROID_SDK`, and not removing one given `null`.
+- Fixed `HXProject.setenv()` with an empty value leaving the variable's old value in the project's environment.
+- Fixed templates seeing the host's own values, such as `SET_DESKTOP` and `SET_CPP`, in builds for other targets, as in an HTML5 build.
+- Fixed `if="js"` being false in UWP builds, as it was in HTML5 builds.
+- Fixed `HXProject.clone()` bringing back defines and target flags the project had removed, and sharing its environment with the project.
+- Fixed `--haxelib-NAME=path` with a project that asks for another version of that haxelib taking its include.xml and native libraries from the path but its classes from haxelib, or stopping where haxelib doesn't have the version.
+- Fixed an asset whose name only changed its case missing from the next build on Windows and macOS.
+- Fixed `-nocolor` not reaching hxcpp on Windows, so C++ builds and `lime rebuild` still printed color codes.
+- Fixed `-minify -npx` failing on Windows for a script with a source map, or with `-source-map`, as the `|` in one of the Closure Compiler's arguments was taken for a pipe.
+- Fixed `-minify -terser` leaving the source map of the script before it was minified, and no link to it. The map terser makes is now kept, as the Closure Compiler's is.
+- Fixed `<module source="" />` giving classes the wrong names where the name of the source folder is in their own path as well, such as `game.Level` in a folder named `game`.
+- Fixed `lime test ios -simulator` choosing a Plus, Pro or Pro Max as the standard iPhone that it runs on when no device is named and none is running.
+- Fixed `type="bytes"` on an asset nested in an `<assets>` tag of project.xml being ignored, so the asset had the type of its extension, and an unknown type there being ignored with no warning, along with the type of the tag around it.
+- Fixed the assets of a `.bundle` folder not being found on HTML5 when the bundle is renamed or comes from a haxelib or an included file, as the application looked for them where they are in the project, and the bundle being read as an ordinary folder where Lime's native library doesn't load.
+- Fixed the values a `<meta>` tag sets, such as `${APP_TITLE}`, keeping what the project had before an included file whose `<meta>` replaced it.
+- Fixed a `<window background="..." />` that isn't a hexadecimal color, such as `white`, being read as black. It is ignored with a warning, as other values that can't be read are.
+- Fixed the tools ending with "launchStoryboard is missing attribute width" for an `<imageset>` whose width or height isn't a number, where they meant to warn and go on.
+- Fixed `if` and `unless` being ignored on the `<arg>` tags of `<prebuild>` and `<postbuild>` commands, so every argument was passed.
+- Fixed `${...}` not being replaced in the `team-id` and `identity` of `<certificate>`, so the Xcode project was given the text as it was.
+- Fixed the `type` of a `<certificate>` in an included file being lost when the project had a certificate already, or when a project was cloned, so AIR packages were signed as the wrong type.
+- Fixed `lime config` and `lime setup` writing a value with an `&`, a `<` or a quote, such as a path under `C:\R&D`, as it was, which left a Lime config that isn't XML, so every command ended with an error.
+- Fixed `Application.createWindow()` throwing when `context` was given as `null` in its attributes, on native targets and HTML5.
+- Fixed `Window.setIcon()` on native targets giving the wrong colors for an image with BGRA or premultiplied pixels, as an OpenFL `BitmapData` has, the whole sheet for an image that is part of a larger one, and crashing for one without pixels.
+- Fixed an `AudioSource` on native targets moved to its end or past it with `currentTime` as it played, or given an offset past its sound, playing the whole sound again from the start and never dispatching `onComplete`. It completes, or plays its next loop.
+- Fixed an `AudioSource` on native targets that had completed ignoring a `currentTime` set after, which read back as the end while the sound played from its start, and staying at its end after `stop()`.
+- Fixed `HTTPRequest` sending two `Content-Type` headers for a `HTTPRequestHeader` whose name was not written `Content-Type` exactly, such as `content-type`, as native servers saw both and browsers joined them into one value.
+- Fixed `HTTPRequest` ignoring a `Content-Type` header given in its `headers` unless its `contentType` was set to `null`, as the type every request starts with was sent instead.
+- Fixed the progress of a native `HTTPRequest` counting the body of a redirect on the way, and going past its total for a chunked response, whose total was that of a short upload or of the redirect before it. The total is 0 until such a response has ended.
+- Fixed `ImageDataUtil.gaussianBlur()` blurring the first pixels of the buffer, as rows of the wrong width, when given a part of an image to blur, or an image that is part of a larger buffer. OpenFL's `DropShadowFilter` with a distance gives it a part when it is drawn in software. The part is blurred alone, and the pixels around it keep their values.
+- Fixed `ImageDataUtil.gaussianBlur()` making translucent colors brighter, so an even area of `0x40404040` blurred to white. OpenFL's `BlurFilter` came out too bright at soft edges and over translucent pixels when it was drawn in software. An even color now blurs to itself, whatever its alpha.
+- Fixed `Image.threshold()` with a color that has no alpha, such as `0xFF0000`, making pixels of an image that is not transparent see-through, and black in a premultiplied one. They are opaque, as `setPixel32()` and `fillRect()` make them.
+- Fixed `Image.threshold()` with `copySource` leaving the image's `dirty` and `version` as they were when it copied pixels but none passed the test, so a texture made from the image was not updated.
+- Fixed `Image.copyPixels()` on an HTML5 canvas clearing other pixels than those it copied to, when `destPoint` was not in whole pixels or the image was part of a larger buffer, and `Image.fillRect()` there filling past its rectangle in an image that is part of a larger buffer.
+- Fixed `AudioBuffer.dispose()` on HTML5 throwing for a buffer that has no Howl, such as one made with `new AudioBuffer()` and given its own `data`.
+- Fixed an audio output that opens but gives no OpenAL context being left open by `AudioManager.init()`, which on HashLink then threw an access violation. It is closed, and tried again as a missing output is.
+- Fixed an `AudioSource` on native targets made before `AudioManager.shutdown()` stopping a sound made after `AudioManager.init()` when it was sought, stopped or disposed, as OpenAL gives both the same id. It plays through the new output instead, with the gain it had.
+- Fixed `Matrix3.concat()` giving a wrong matrix when given the matrix itself, and `transformVector()` and `deltaTransformVector()` giving a wrong `y` when `result` is the vector they transform.
+- Fixed `Image.merge()` and `Image.threshold()` with the image itself as the source, and `Image.copyPixels()` with the image itself as the alpha image, reading pixels they had already written when the pixels moved by less than their size.
+- Fixed `Image.getPixels()` with a rectangle of negative width or height failing to allocate its bytes, or giving bytes of 0 where both were negative. It gives no bytes, as for other rectangles with nothing in the image.
+- Fixed `Image.fromBase64()` on native targets giving an image without a buffer for data that is not an image, where its documentation says `null`.
+- Fixed `Image.resize()` crashing on native targets, and throwing on HTML5, for an image whose width or height is 0, such as one resized to nothing before. The image is clear at its new size.
+- Fixed a `ThreadPool` job on the main thread still running after an `onRun` listener canceled it, and a job that calls `cancel()` on its own pool throwing at the next event it sent. The event is ignored, and the job goes on to its end.
+- Fixed `ThreadPool.activeJob.duration` being the time on the computer's clock, in seconds, rather than 0 for a job on a thread in `onRun`, and for one canceled with an error before a thread took it.
+- Fixed `BackgroundWorker.completed` being `true` while a run was going on, once a canceled run before it sent its completion.
+- Fixed a copy of a `Font`, which is what OpenFL's fonts are, having no `strikethroughPosition` or `strikethroughThickness`.
+- Fixed `Font.getGlyph(null)` ending the application on Neko and throwing an access violation on HashLink, where `getGlyph()`, `getGlyphs()`, `getGlyphMetrics()`, `renderGlyph()` and `renderGlyphs()` also threw one for a font that has no data, as `new Font()` has none. They give glyph 0, no glyphs or `null`. `getGlyphMetrics()` gives `null` for a glyph the font does not have, where it threw.
+- Fixed a typed array made from a `BytePointer` starting at or near the first byte rather than where it points, as its position in bytes was divided by the size of an element in bits. A position that isn't a multiple of the element's size now throws, as it does for the array's own constructor.
+- Fixed setting `Window.title` to `null` throwing an access violation on HashLink, and `Window.setTextInputRect(null)` ending the application on Neko. The title is empty then, and the rectangle stays as it was.
+- Fixed `HB.shape()` with the `HBFTFont` of a `Font` that has no data, which is `null`, ending the application on Neko and throwing an access violation on HashLink, as `HBBuffer.addUTF8(null)` also did there.
 
 8.3.2 (05/13/2026)
 ------------------
